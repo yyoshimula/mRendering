@@ -7,10 +7,20 @@ __pycache__/
 venv/
 env/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 .venv/
 
 # Distribution / Packaging
 build/
+!/gui/vendor/three/build/
+/gui/vendor/three/build/*
+!/gui/vendor/three/build/three.core.min.js
+!/gui/vendor/three/build/three.module.min.js
 dist/
 *.egg-info/
 .eggs/
@@ -34,6 +44,44 @@ runs/
 # 配布に含めないローカルデータ（共同研究由来のモデル・実観測検証・依存プリセット等）
 # 研究室内は Dropbox / tools/dgx/sync_to_dgx.sh で配布する。internal/README.md 参照。
 /internal/
+*.fits
+*.fit
+*.fts
+*.ser
+*.FITS
+*.FIT
+*.FTS
+*.SER
+*.local.yaml
+*.local.yml
+*.local.json
+# 手元の観測ファイルとGUIから保存した設定は，明示した配布例のみ追跡する．
+/input/*
+!/input/abs_chief_hcw.csv
+!/input/abs_deputy_hcw.csv
+!/input/attitudeOrbit.csv
+!/input/iss_sample.tle
+!/input/rel_state_hcw.csv
+/presets/*.yaml
+/presets/*.yml
+!/presets/csv_attitude_orbit.yaml
+!/presets/earth_beauty.yaml
+!/presets/groundobs_geo_point.yaml
+!/presets/groundobs_geo_survey.yaml
+!/presets/groundobs_hubble.yaml
+!/presets/groundobs_hubble_turbulence.yaml
+!/presets/groundobs_kupt.yaml
+!/presets/iss.yaml
+!/presets/lightcurve_pass.yaml
+!/presets/multi_object.yaml
+!/presets/oos_hubble.yaml
+!/presets/pv_hubble_orbit.yaml
+!/presets/relative_static.yaml
+!/presets/relative_tumble.yaml
+!/presets/relative_view.yaml
+!/presets/rotation_hubble.yaml
+/presets/cameras/*.json
+!/presets/cameras/qhy294pro_m_11m_bin1.json
 
 # GitHub の 100 MB 上限を超えるため追跡しない生成物
 # starfield.exr は初回起動時に tools/generate_starfield.py が自動生成する
@@ -44,8 +92,16 @@ runs/
 
 # ローカル設定（gui_hosts.example.json をコピーして作る）
 /gui_hosts.json
+/gui_hosts.*.json
+!/gui_hosts.example.json
 
 # Blenderソースから再生成できるモデルライブラリ（tools/import_blender_models.py）
 /models/library/**/*.obj
 /models/library/**/textures/
+# 追加モデルの材質・出典も非公開とし，配布用のディレクトリのみ許可する．
+/models/library/*/
+!/models/library/acs3/
+!/models/library/bluewalker_3/
+!/models/library/ekran/
+!/models/library/h2a_adrasj/
 

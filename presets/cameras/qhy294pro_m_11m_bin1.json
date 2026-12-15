@@ -1,0 +1,40 @@
+{
+  "name": "QHY294PRO-M 11M mode bin1 (16-bit output)",
+  "gain_unit": "QHY Gain",
+  "adc_bits": 16,
+  "quant_step_adu": 4,
+  "saturation_adu": 62000,
+  "full_well_e": 65000,
+  "_notes": [
+    "ADU は QHY の 16-bit 出力スケール（11M モードは 14-bit ADC を 4 倍して出す）。14-bit 換算の文献値は ×1/4 して載せている。",
+    "full_well_e 65000 は IMX492 の画素フルウェル（QHY 公称 65 ke⁻）。各点の実効フルウェルは min(ADC 飽和 × e⁻/ADU, 65000, 点の実測値)。",
+    "HGC/LGC の切替は Gain 1600（QHY 公称）。切替をまたぐ区間は補間しない。",
+    "KUPT の実測点は 1678 のみ。他の点は公開資料由来の暫定値（source 参照）。photon transfer で実測したら差し替えること。",
+    "出典: QHY 製品ページ（切替点 1600、HGC 読み出し 1.2–1.6 e⁻、LGC 5.2–6.9 e⁻）、Cloudy Nights 2021 の個人測定（Gain 0: 3.95 e⁻/ADU・RN ≈6.3 e⁻、Gain 1600 11M: 0.87 e⁻/ADU・RN 1.47 e⁻）。Gain 1600 近傍に非線形性の報告あり。",
+    "実測で点を追加/置換するには tools/photon_transfer.py（--append-to でこのファイルを指定）。"
+  ],
+  "points": [
+    {
+      "gain": 0,
+      "mode": "LGC",
+      "e_per_adu": 3.95,
+      "read_noise_e": 6.3,
+      "source": "暫定: Cloudy Nights 個人測定（ADU スケール未検証）"
+    },
+    {
+      "gain": 1600,
+      "mode": "HGC",
+      "e_per_adu": 0.2175,
+      "read_noise_e": 1.47,
+      "source": "暫定: 文献 0.87 e⁻/ADU(14-bit)÷4、RN 1.47 e⁻"
+    },
+    {
+      "gain": 1678,
+      "mode": "HGC",
+      "e_per_adu": 0.206,
+      "read_noise_e": 2.0,
+      "full_well_e": 12800,
+      "source": "KUPT photon transfer 実測（RN は公称目安、未実測）"
+    }
+  ]
+}

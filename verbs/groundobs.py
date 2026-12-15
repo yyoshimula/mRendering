@@ -21,22 +21,28 @@ def run(args: argparse.Namespace, run_dir: RunDir | None = None) -> RunDir:
     （`args.csv_path` で `ground_observation._run` に伝える）。
     """
     # Mitsuba 初期化を遅延させるため関数内で import。
-    from ground_observation import _run as _run_groundobs
+    from ground_observation import _run as _run_groundobs, build_context
 
     name_hint = getattr(args, 'name', None) or 'groundobs'
     owns_run = run_dir is None
     if run_dir is None:
         run_dir = create_run_dir('groundobs', args, name_hint=name_hint)
-    args.output_dir = str(run_dir.frames_dir)
-    args.csv_path = str(run_dir.path / 'observation.csv')
-
     status = 'ok'
     extra = {}
     try:
-        _run_groundobs(args)
+        ctx = build_context(args)
+        args.epoch_utc = ctx.epoch_utc
+        if owns_run:
+            # 実機ゲイン表とTLEの解決結果を記録し，出力先は元のラン直下に保つ．
+            run_dir.write_resolved_config(args)
+        args.output_dir = str(run_dir.frames_dir)
+        args.csv_path = str(run_dir.path / 'observation.csv')
+        extra['observation_summary'] = _run_groundobs(args, ctx=ctx)
         extra['frame_count'] = int(getattr(args, 'frames', 0))
         extra['frames_dir'] = str(run_dir.frames_dir)
         extra['observation_csv'] = args.csv_path
+        if getattr(args, 'gain_sweep_csv', None):
+            extra['gain_sweep_csv'] = args.gain_sweep_csv
         pv_csv = run_dir.path / str(getattr(args, 'pv_csv_name', None) or 'pv_irradiance.csv')
         if pv_csv.exists():
             extra['pv_irradiance_csv'] = str(pv_csv)
@@ -51,7 +57,7 @@ def run(args: argparse.Namespace, run_dir: RunDir | None = None) -> RunDir:
             )
             if video_path is not None:
                 extra['video'] = str(video_path)
-    except Exception as exc:  # noqa: BLE001
+    except BaseException as exc:  # argparse/SystemExit and interrupts must not leave status=ok
         status = f'error: {exc!r}'
         raise
     finally:

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""mRender.app のアイコン元画像 build/app_icon_1024.png を生成する。
+"""旧版の「あかつき」アイコンを build/app_icon_1024.png に生成する。
+
+旧版を使う場合は生成後に以下を実行する．通常のビルドでは同梱の絞りアイコンを使う．
+MRENDER_ICON_SRC=build/app_icon_1024.png bash packaging/build_app.sh
 
 あかつき（internal/models/akatsuki.obj、金色 Au 導体 + 青パドル）を黒背景・
 正面寄りの太陽光でレンダし、角丸マスクだけ掛けた 1024px PNG を書き出す

@@ -64,7 +64,7 @@ localStorage `mrender.lang`、`?lang=en` でも指定可。切替はリロード
 スキーマ・静的 HTML・`tr()` 引数・サーバーエラー文言のカバレッジを検査する。CLI の
 argparse ヘルプも同方式で英語化する（下記「CLI ヘルプの表示言語」）。
 
-**ライブプレビュー（全 verb 対応。groundobs は画像のみ・カメラ操作無効）**: 右カラムの「ライブプレビュー ON」で
+**ライブプレビュー（全 verb 対応。groundobs は画像のみ・カメラ操作無効）**: 右カラムの「ライブを開始」で
 Blender のレンダープレビュー風のビューポートが使える。
 Mitsuba 常駐の `live_worker.py` を gui_server が遅延 spawn（既定ポート =
 GUI ポート+1、`--live-port` で変更、ログは `runs/_gui_configs/live_worker.log`）し、
@@ -435,7 +435,24 @@ python ground_observation.py --tle input/iss_sample.tle --frames 10
   過大になるので、`photons_per_wm2()` で帯域内（太陽 ≈159 W/m²）に換算する。
   表示 PNG は背景中央値を引き 8σ フロアでストレッチ（実データは *_linear.npy）。
   ノイズ OFF でもモノクロ検出器を模すなら `--monochrome`（Rec.709 輝度、
-  *_linear.npy も 2D になる。sensor-noise ON は常にモノクロなので不要）
+  *_linear.npy も 2D になる。sensor-noise ON は常にモノクロなので不要）。
+  ADC段では `--quant-step-adu` の刻み幅で量子化し，`--saturation-adu` でクリップする．
+  量子化分散とADC側の飽和限界はゲインに依存する．
+- **カメラゲイン表 / ゲイン掃引**（`sensor_camera.py`、`--camera-table` `--camera-gain`
+  `--gain-sweep` `--exposure-sweep`）: 実機の「Gain 設定値」→ e⁻/ADU・読み出しノイズ・
+  実効フルウェル・ADC 飽和の対応表 JSON（`presets/cameras/*.json`。QHY294PRO-M 11M bin1
+  は KUPT 実測点 1678 のみ確定、他は公開資料の暫定値）。`--camera-gain` で表から
+  gain/RN/FW を上書き。`--gain-sweep table`（または設定値のカンマ列）+
+  `--exposure-sweep 0.1,0.5,2` で、各フレームの物体のみのノイズ無し電子像
+  （`FrameResult.signal_px`、恒星・空を除く）から peak ADU・飽和画素・開口 SNR
+  （開口はピークの1%以上，量子化分散は(g ΔADU)²/12，量子化なしでは0）を全組で評価する．
+  `gain_sweep.csv` に全候補を記録する．連続撮影での推奨はフレーム間隔以内の露光に限る．
+  恒星時追尾と乱流PSFでは各露光時間に対応する光学像を再計算する．
+  表の切替区間（LGC/HGC）はまたいで補間しない。**観測計画のマージン**
+  `--plan-brightest-mag <mag_obs>` は想定最大光度を飽和と余裕の評価に用いる．
+  SNRは元の光度で評価する．`--plan-headroom 2` で2倍以上の余裕を要求する．
+  ゲイン表を作成する場合は `tools/photon_transfer.py` でバイアス対と複数の露光時間の
+  フラット対を解析する．実機固有のゲイン表や観測データは公開用の設定に含めない．
 - **PV 計測 / 地球照**（`--pv-*`、`--earthshine`、`--earth-uniform-albedo`、
   `--earth-texture`）: 「太陽電池パネルの入射照度・発電量」節を参照。PV は観測者の
   可視性と無関係に全フレーム計測し、`pv_irradiance.csv` を observation.csv の隣に書く。

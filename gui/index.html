@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mRender GUI — 衛星軌道レンダリング</title>
+<link rel="icon" type="image/png" href="/gui/mRender.png?v=iris-flat" sizes="128x128">
 <script type="importmap">{"imports":{"three":"/gui/vendor/three/build/three.module.min.js"}}</script>
 <script src="/gui/i18n.js"></script>
+<script src="/gui/setup.js"></script>
 <script>
 // 初回は従来のダーク配色。保存済みのテーマは描画前に適用する。
 try {
@@ -384,10 +386,11 @@ header { align-items:center; }
 #relativeObjects label { display:grid; grid-template-columns:65px minmax(0,1fr); align-items:center; gap:8px; margin-bottom:10px; }
 #relativeObjects p { font-size:12px; margin:0 0 12px; }
 </style>
+<link rel="stylesheet" href="/gui/setup.css">
 </head>
 <body>
 <header>
-  <h1>mRender GUI</h1>
+  <h1><img src="/gui/mRender.png?v=iris-flat" width="36" height="36" alt="">mRender</h1>
   <span class="sub">衛星軌道・近接撮像・望遠鏡観測</span>
   <div id="headerControls">
   <span class="sub" id="machineBar" style="display:none"
@@ -413,10 +416,24 @@ header { align-items:center; }
 <div id="scenarioBar">
   <nav id="scenarioTabs" aria-label="シナリオ"></nav>
   <button class="ghost" id="rotationBtn" aria-pressed="false">モデル確認</button>
+  <div id="scenarioDesc"></div>
 </div>
-<div id="scenarioDesc"></div>
 <main>
   <div id="left">
+    <div id="settingsScroll">
+    <section id="setupGuide">
+      <div class="step-heading"><h2>準備</h2><button id="useExample" class="mini"></button></div>
+      <p id="setupHint"></p>
+      <details id="fileGuide">
+        <summary>自分のファイルを使う</summary>
+        <p id="fileHint"></p>
+        <div id="csvFormat"></div>
+      </details>
+    </section>
+    <div id="setupControls">
+    <label id="groundMethodLabel" hidden>観測方法
+      <select id="groundMethod" aria-label="観測方法"><option value="groundobs">望遠鏡像＋光度曲線</option><option value="lightcurve">光度曲線の簡易計算</option></select>
+    </label>
     <div id="quickSetup">
       <label for="targetSelect">ターゲット</label>
       <select id="targetSelect"></select>
@@ -443,27 +460,35 @@ header { align-items:center; }
     <div id="modelViewTools" hidden>
       <button class="ghost" id="modelFitBtn">全体を表示</button>
       <p><span style="color:#ff6666">X：赤</span> / <span style="color:#66dd66">Y：緑</span> / <span style="color:#7799ff">Z：青</span></p>
-      <p class="muted">モデル中心を原点として表示。軸方向は元モデルの座標系と同じです。</p>
+      <p class="muted">座標軸の原点と向きはモデルファイルの定義に従う．</p>
     </div>
     <div id="quickOptions">
       <label id="quickViewLabel" hidden>視点
         <select id="quickView" aria-label="視点"><option value="inertial">外部・慣性固定</option><option value="chase">外部・衛星追従</option><option value="satellite">機載カメラ</option><option value="earth">地球中心</option></select>
       </label>
-      <label id="groundMethodLabel" hidden>観測方法
-        <select id="groundMethod" aria-label="観測方法"><option value="groundobs">望遠鏡像＋光度曲線</option><option value="lightcurve">光度曲線の簡易計算</option></select>
-      </label>
       <label id="quickVideoLabel" hidden><input type="checkbox" id="quickVideo"> 連番画像から動画も作成</label>
     </div>
     <div id="selectionSummary" aria-live="polite"></div>
     <div id="status" role="status"></div>
+    </div>
+    <div id="jumpPanel">
+      <div class="step-heading"><h2>設定</h2>
+        <button class="mini" id="collapseAll">すべて閉じる</button>
+      </div>
+      <div id="fieldLinks"></div>
+      <div id="setupNotes"></div>
+    </div>
+    <div id="form"></div>
     <details id="advancedEngine"><summary>その他の実行モード</summary>
       <label for="engineSelect">実行モード</label><select id="engineSelect"></select>
       <div id="verbDesc"></div>
     </details>
-    <div id="form"></div>
+    </div>
     <div id="actions">
-      <button class="primary" id="renderBtn">▶ レンダリング開始</button>
+      <div id="setupProblems" aria-live="polite"></div>
+      <div id="runInfo"></div>
       <button class="ghost" id="previewBtn">1フレームプレビュー</button>
+      <button class="primary" id="renderBtn">▶ レンダリング開始</button>
       <button class="ghost" id="yamlBtn">YAML 表示</button>
       <button class="ghost" id="saveBtn">プリセット保存</button>
     </div>
@@ -478,14 +503,12 @@ header { align-items:center; }
       <p class="muted">材質は形状確認用の近似表示です。物理レンダリングとは見え方が異なります。</p>
     </section>
     <section id="livePanel" style="display:none">
-      <h2>ライブプレビュー <span class="muted" id="liveVerbLabel" style="font-size:12px; letter-spacing:0"></span></h2>
       <div class="live-bar">
+        <h2>ライブプレビュー <span class="muted" id="liveVerbLabel" style="font-size:12px; letter-spacing:0"></span></h2>
         <button class="mini" id="liveToggle">ライブプレビュー ON</button>
         <button class="mini" id="liveCamReset" style="display:none"
                 title="camera_origin / camera_target / camera_up の上書きを消して view_mode 既定のカメラに戻す">カメラ上書き解除</button>
-        <button class="mini" id="liveStopWorker" title="常駐 Mitsuba ワーカーを終了する">ワーカー停止</button>
-        <span class="live-hint">左ドラッグ=オービット / ホイール=ドリー / Shift+ドラッグ=パン</span>
-        <span class="live-hint" id="liveCamHint" style="color:var(--warn)"></span>
+        <details id="qualityOptions"><summary>表示品質</summary></details>
       </div>
       <div id="liveBody" style="display:none">
         <div class="live-error" id="liveError" style="display:none">
@@ -505,7 +528,13 @@ header { align-items:center; }
             <label>リファイン <input type="checkbox" id="liveRefine" checked></label>
             <label title="ドラッグ・ホイール・タイムライン操作の最中だけ、大気/雲/夜光/星空を切って低バウンスで描きます（手を離すと通常品質で描き直します）">簡易操作 <input type="checkbox" id="liveSimplify" checked></label>
           </div>
+          <div class="live-overlay" id="blockedOverlay">入力を修正するとプレビューを更新</div>
           <div class="live-overlay" id="liveOverlay">ワーカー起動中…</div>
+        </div>
+        <div id="observationReadout" hidden></div>
+        <div id="liveControlsHint">
+          <span class="live-hint" id="dragHint">左ドラッグ=オービット / ホイール=ドリー / Shift+ドラッグ=パン</span>
+          <span class="live-hint" id="liveCamHint"></span>
         </div>
         <div class="live-hint" id="liveVerbNote" style="display:none">
           ライブ表示はシーン画像のみです。光度曲線 CSV は本番実行（レンダリング開始）で出力されます。
@@ -543,6 +572,7 @@ header { align-items:center; }
           </div>
         </div>
       </div>
+      <button class="mini" id="liveStopWorker" title="常駐 Mitsuba ワーカーを終了する">ワーカー停止</button>
     </section>
     <h2>実行中 / 完了ジョブ</h2>
     <div id="jobs"><p class="muted">まだジョブがありません。左のフォームで設定して「レンダリング開始」を押してください。</p></div>
@@ -654,19 +684,206 @@ const $ = (sel) => document.querySelector(sel);
 async function api(path, opts) {
   const res = await fetch(path, opts);
   const data = await res.json();
-  if (!res.ok) throw new Error(tr(data.error) || res.statusText);
+  if (!res.ok) {
+    const message = (tr(data.error) || res.statusText) + (data.path ? ' · ' + data.path : '');
+    throw Object.assign(new Error(message), {field: data.key});
+  }
   return data;
 }
 
 function setStatus(msg, isError) {
   const el = $('#status');
   el.textContent = msg || '';
-  el.style.color = isError ? 'var(--err)' : 'var(--warn)';
+  el.style.color = isError ? 'var(--err)' : 'var(--dim)';
+}
+
+/* 準備と入力確認 */
+const fieldNode = key => document.querySelector('#form [data-key="' + key + '"]');
+function goToField(key) {
+  const field = fieldNode(key);
+  if (!field) return;
+  field.closest('details').open = true;
+  field.scrollIntoView({block:'center'});
+  field.querySelector('input:not(:disabled), select:not(:disabled), textarea')?.focus({preventScroll:true});
+}
+function smallButton(text, fn) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'mini';
+  b.textContent = text;
+  b.onclick = fn;
+  return b;
+}
+function setField(key, value) {
+  formValues[currentVerb][key].set(value);
+  document.getElementById('param_' + key).dispatchEvent(new Event('input', {bubbles: true}));
+}
+function addCameraOptions() {
+  const field = fieldNode('camera_table');
+  if (!field) return;
+  const tables = document.createElement('select');
+  tables.id = 'cameraSelect';
+  tables.setAttribute('aria-label', tr('カメラを選択'));
+  fillSelect(tables, [['', tr('手入力・表なし')], ...Object.entries(STATE.files.camera_info).map(([path,t]) => [path,t.name])], '');
+  tables.oninput = event => {
+    event.stopPropagation();
+    const path = tables.value;
+    const g = formValues.groundobs;
+    if (path) g.sensor_noise.set(true);
+    g.camera_gain.set(null);
+    if (!path && /^table$/i.test(g.gain_sweep())) g.gain_sweep.set(null);
+    setField('camera_table', path);
+  };
+  field.insertBefore(tables, field.querySelector('input'));
+  const buttons = document.createElement('div');
+  buttons.className = 'option-list'; buttons.id = 'gainOptions';
+  const profile = document.createElement('div');
+  profile.className = 'profile'; profile.id = 'gainProfile';
+  fieldNode('camera_gain').append(buttons, profile);
+}
+function syncCameraOptions(f) {
+  const table = STATE.files.camera_info[f.camera_table];
+  const picker = $('#cameraSelect');
+  const custom = f.camera_table && !table;
+  if (custom && !picker.querySelector('[data-custom]')) {
+    const option = new Option(tr('指定ファイル'), '__custom');
+    option.dataset.custom = '1'; option.disabled = true;
+    picker.add(option);
+  } else if (!custom) picker.querySelector('[data-custom]')?.remove();
+  picker.value = custom ? '__custom' : (f.camera_table || '');
+  const box = $('#gainOptions');
+  if (box.dataset.table !== (f.camera_table || '')) {
+    box.replaceChildren();
+    for (const point of table?.points || []) {
+      const btn = smallButton([point.gain, point.mode].join(' '), () => setField('camera_gain', point.gain));
+      btn.dataset.gain = point.gain;
+      box.appendChild(btn);
+    }
+    if (table) box.appendChild(smallButton(tr('全点を掃引'), () => setField('gain_sweep', 'table')));
+    box.dataset.table = f.camera_table || '';
+  }
+  for (const b of box.querySelectorAll('[data-gain]')) {
+    b.classList.toggle('on', f.camera_gain != null && Number(b.dataset.gain) === f.camera_gain);
+  }
+  const pt = table?.points.find(p => p.gain === f.camera_gain);
+  $('#gainProfile').textContent = pt ? tr('換算 {g} e⁻/ADU · 読み出し {rn} e⁻ · 実効上限 {fw} e⁻',
+    {g:pt.e_per_adu, rn:pt.read_noise_e, fw:Number(pt.full_well_e.toFixed(2))})
+    : table && f.camera_gain == null && f.gain_sweep ? tr('画像には掃引の先頭の設定値を使用．') : '';
+}
+function updateInputGuide() {
+  const g = formValues[currentVerb];
+  if (!g) return;
+  const f = {...EXTRA_KEYS[currentVerb]};
+  for (const [key, get] of Object.entries(g)) {
+    if (get.set) f[key] = get.isYaml ? get().trim() : get();
+  }
+  if (currentVerb === 'groundobs') syncCameraOptions(f);
+  const inactive = Setup.inactiveFields(currentVerb, f);
+  for (const row of $('#form').querySelectorAll('.field')) {
+    row.hidden = inactive.has(row.dataset.key);
+    if (row.hidden) delete f[row.dataset.key];
+  }
+  for (const section of $('#form').querySelectorAll('details.section:not(#extraSection)'))
+    section.hidden = !section.querySelector('.field:not([hidden])');
+  const info = Setup.setup(currentVerb, f, STATE.files, tr);
+  const sample = STATE.files.preset.find(p => p === 'presets/' + info.example);
+  const exampleBtn = $('#useExample');
+  exampleBtn.textContent = info.exampleLabel || '';
+  exampleBtn.hidden = !sample || loadedPresetPath === sample;
+  exampleBtn.onclick = () => loadPreset(sample);
+  $('#setupHint').textContent = info.hint;
+  $('#fileGuide').open = $('#fileGuide').open && $('#fileGuide').dataset.verb === currentVerb;
+  $('#fileGuide').dataset.verb = currentVerb;
+  $('#fileHint').textContent = info.format;
+  const csvBox = $('#csvFormat');
+  csvBox.replaceChildren();
+  const csvFields = currentVerb === 'relative' ? ['relative','orbit']
+    : g.csv_path || g.orbit_csv ? ['orbit'] : [];
+  for (const kind of csvFields) {
+    const code = document.createElement('code');
+    code.textContent = STATE.files[kind + '_columns'].join(',');
+    csvBox.append(kind === 'orbit' ? tr('軌道CSV（km，rad，s）．姿勢列q1–q4は任意．') : tr('相対状態CSV（km，s）'), code);
+  }
+  if (csvFields.length) csvBox.append(tr('CSVはinput/に置き，画面を再読み込みする．時刻は昇順，重複なし．'));
+  const links = $('#fieldLinks');
+  const keys = info.links.map(l => l.key).join(' ');
+  if (links.dataset.keys !== keys) {
+    links.replaceChildren(...info.links.map(l => smallButton(l.label, () => goToField(l.key))));
+    links.dataset.keys = keys;
+  }
+  $('#setupNotes').replaceChildren(...info.notices.map(n => smallButton('↗ ' + n.message, () => goToField(n.key))));
+
+  const problems = new Map();
+  const schema = STATE.verbs[currentVerb];
+  for (const field of schema.sections.flatMap(s => s.fields)) {
+    const k = field.key;
+    const node = fieldNode(k);
+    if (node.hidden) continue;
+    const inputs = [...node.querySelectorAll('input:not(:disabled),textarea:not(:disabled)')];
+    if (!inputs.length) continue;
+    const required = !field.optional && schema.defaults[k] != null && field.type !== 'yaml';
+    if (inputs.some(i => i.validity.badInput) || (field.type === 'int' && f[k] != null && !Number.isInteger(f[k])))
+      problems.set(k, field.type === 'int' ? tr('整数を指定．') : tr('数値を指定．'));
+    else if (required && f[k] == null) problems.set(k, tr('値を入力．'));
+    else if (field.type.startsWith('vec') && f[k] && inputs.some(i => !i.value))
+      problems.set(k, tr('各成分を入力．未指定の場合は全欄を空にする．'));
+  }
+  for (const issue of info.issues) if (!problems.has(issue.key)) problems.set(issue.key, issue.message);
+  for (const node of $('#form').querySelectorAll('.field.invalid')) {
+    node.classList.remove('invalid');
+    node.querySelector('.input-error')?.remove();
+    node.querySelectorAll('[aria-invalid]').forEach(i => {
+      i.removeAttribute('aria-invalid');
+      i.removeAttribute('aria-errormessage');
+    });
+  }
+  const messages = [];
+  for (const [key, message] of problems) {
+    const node = fieldNode(key);
+    if (!node) continue;
+    const err = document.createElement('div');
+    err.className = 'input-error'; err.textContent = message; err.id = 'error_' + key;
+    node.appendChild(err); node.classList.add('invalid');
+    node.querySelectorAll('input,textarea,select').forEach(i => {
+      i.setAttribute('aria-invalid', 'true'); i.setAttribute('aria-errormessage', err.id);
+    });
+    messages.push(smallButton('↗ ' + node.querySelector('label').textContent + ' · ' + message, () => goToField(key)));
+  }
+  $('#setupProblems').replaceChildren(...messages);
+  $('#livePanel').classList.toggle('blocked', messages.length > 0);
+  $('#livePlay').disabled = messages.length > 0;
+  if (messages.length && LIVE.playing) livePlayToggle();
+  $('#renderBtn').disabled = $('#previewBtn').disabled = !!pendingSelection || messages.length > 0;
+  $('#saveBtn').disabled = !!pendingSelection || messages.length > 0;
+  $('#previewBtn').hidden = currentVerb === 'preview';
+  $('#previewBtn').textContent = currentVerb === 'lightcurve' ? tr('構図を1枚確認') : tr('1フレームプレビュー');
+  $('#renderBtn').textContent = currentVerb === 'lightcurve' ? tr('光度曲線を計算')
+    : currentVerb === 'preview' ? tr('1フレームプレビュー') : tr('▶ レンダリング開始');
+  const count = currentVerb === 'preview' ? 1 : (f.end_frame ?? f.frames) - (f.start_frame || 0);
+  const frameText = tr(currentVerb === 'lightcurve' ? '{n} 観測点' : '{n} フレーム', {n: Math.max(0,count || 0)});
+  $('#runInfo').textContent = tr('出力') + '  ·  ' + frameText + '　' + info.outputs.join('  /  ');
+}
+function updateObservation(st) {
+  const box = $('#observationReadout');
+  const r = st.observation;
+  if (currentVerb !== 'groundobs' || !r || st.error || st.gen_rendered !== st.gen_requested || st.frame !== LIVE.frame) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const status = !r.visible ? tr('最低仰角以下．時刻・観測地・軌道を確認．')
+    : Number(r.illumination_nu) === 0 ? tr('地球の影の中．時刻を変更．')
+    : r.mag_obs ? r.mag_obs + ' mag' : tr('物体光なし');
+  box.classList.toggle('warning', !r.mag_obs);
+  box.textContent = tr('視仰角 {el}° · 距離 {range} km · {status}',
+    {el: Number(r.el_app_deg).toFixed(2), range: Number(r.range_km).toFixed(1), status});
 }
 
 /* ---------------- フォーム構築 ---------------- */
 function fileOptions(kind) {
-  const files = (STATE.files[kind] || []);
+  const files = STATE.files[kind] || [];
+  if (kind === 'model' && ['groundobs','rotation'].includes(currentVerb))
+    return files.filter(p => /\.obj$/i.test(p));
   return files;
 }
 
@@ -706,7 +923,7 @@ function buildField(field, defaults) {
   } else if (field.type === 'file') {
     const input = document.createElement('input');
     input.type = 'text';
-    const listId = 'dl_' + field.kind;
+    const listId = 'dl_' + currentVerb + '_' + field.key;
     input.setAttribute('list', listId);
     input.placeholder = field.optional ? tr('（未指定）') : '';
     if (dflt != null) input.value = String(dflt);
@@ -714,6 +931,11 @@ function buildField(field, defaults) {
       const dl = document.createElement('datalist');
       dl.id = listId;
       for (const f of fileOptions(field.kind)) {
+        if (field.kind === 'csv') {
+          const kind = Setup.csvKind(f, STATE.files);
+          const needed = field.key === 'rel_csv' ? 'relative' : 'orbit';
+          if (kind && kind !== 'unknown' && kind !== needed) continue;
+        }
         const o = document.createElement('option'); o.value = f; dl.appendChild(o);
       }
       document.body.appendChild(dl);
@@ -725,6 +947,7 @@ function buildField(field, defaults) {
     const n = parseInt(field.type.slice(3), 10);
     const box = document.createElement('div');
     box.className = 'vec';
+    box.style.setProperty('--components', n);
     const cells = [];
     for (let i = 0; i < n; i++) {
       const c = document.createElement('input');
@@ -760,22 +983,34 @@ function buildField(field, defaults) {
     input.type = (field.type === 'int' || field.type === 'float') ? 'number' : 'text';
     if (field.type === 'float') input.step = field.step || 'any';
     if (field.type === 'int') input.step = '1';
-    input.placeholder = field.optional ? tr('（未指定=デフォルト）') : '';
+    input.placeholder = field.placeholder || (field.optional ? tr('（未指定=デフォルト）') : '');
     if (dflt != null) input.value = String(dflt);
     wrap.appendChild(input);
     getter = () => {
       const v = input.value.trim();
       if (v === '') return null;
-      return (field.type === 'int') ? parseInt(v, 10)
+      return (field.type === 'int') ? Number(v)
            : (field.type === 'float') ? Number(v) : v;
     };
     getter.set = (v) => { input.value = v == null ? '' : String(v); };
   }
 
+  const inputs = [...wrap.querySelectorAll('input,select,textarea')];
+  const axes = {2:['W','H'],3:['x','y','z'],4:['qx','qy','qz','qw'],6:['a','e','i','Ω','ω','M₀']}[inputs.length];
+  inputs.forEach((input, i) => {
+    input.id = 'param_' + field.key + (i ? '_' + i : '');
+    if (i === 0) label.htmlFor = input.id;
+    if (axes) {
+      input.placeholder = axes[i];
+      input.setAttribute('aria-label', field.label + ' ' + axes[i]);
+    }
+    if (field.help) input.setAttribute('aria-describedby', 'help_' + field.key);
+  });
   if (field.help) {
     const help = document.createElement('div');
     help.className = 'help';
     help.textContent = field.help;
+    help.id = 'help_' + field.key;
     wrap.appendChild(help);
   }
   if (field.readonly) wrap.querySelectorAll('input, select, textarea').forEach(el => el.disabled = true);
@@ -819,7 +1054,7 @@ function buildForm(verb) {
   schema.sections.forEach((section, idx) => {
     const det = document.createElement('details');
     det.className = 'section';
-    det.open = idx === 0;
+    det.open = verb === 'modelview';
     const sum = document.createElement('summary');
     sum.textContent = section.title;
     det.appendChild(sum);
@@ -834,65 +1069,10 @@ function buildForm(verb) {
     formEl.appendChild(det);
   });
   $('#verbDesc').textContent = schema.desc;
-  wireDurationFpsLink(verb);
-  wireRelativeModeLink(verb);
+  if (verb === 'groundobs') addCameraOptions();
+  if (verb === 'relative' || verb === 'groundobs') wireDurationFpsLink(verb);
   renderExtraKeys();
   liveOnFormRebuilt();
-}
-
-/* relative の mode に応じて「効かない欄」をグレーアウトする。
- * absolute: 相対位置・相対状態 CSV・太陽/地球の手動指定は軌道から自動計算
- *           されるため無視される（relative_motion の absolute 分岐参照）。
- * それ以外: 絶対軌道セクションの欄は使われない。
- * mode 変更・プリセット読込のたびに __modeLinkUpdate() で再評価される。 */
-const ABS_IGNORED_KEYS = ['rel_position', 'rel_csv', 'sun_direction',
-                          'earth_direction', 'earth_altitude_km', 'earth_rotation_deg'];
-const ABS_ONLY_KEYS = ['epoch_utc', 'chief_oe', 'deputy_oe',
-                       'chief_orbit_csv', 'deputy_orbit_csv', 'deputy_attitude'];
-
-function wireRelativeModeLink(verb) {
-  const getters = formValues[verb];
-  if (!getters || !getters.mode) return;
-  const modeSel = document.querySelector('#form .field[data-key="mode"] select');
-  if (!modeSel || ![...modeSel.options].some(o => o.value === 'absolute')) return;
-  const makeNote = (wrap, text) => {
-    const n = document.createElement('div');
-    n.className = 'help';
-    n.style.color = 'var(--warn)';
-    n.textContent = text;
-    n.style.display = 'none';
-    wrap.appendChild(n);
-    return n;
-  };
-  const entries = [];
-  const groups = [
-    [ABS_IGNORED_KEYS, (m) => m === 'absolute',
-     tr('absolute モードでは軌道から自動計算されるため無視されます')],
-    [ABS_ONLY_KEYS, (m) => m !== 'absolute',
-     tr('mode=absolute のときだけ使われます')],
-  ];
-  for (const [keys, offWhen, text] of groups) {
-    for (const key of keys) {
-      const wrap = document.querySelector(`#form .field[data-key="${key}"]`);
-      if (!wrap) continue;
-      entries.push({
-        offWhen,
-        inputs: [...wrap.querySelectorAll('input, select, textarea')],
-        note: makeNote(wrap, text),
-      });
-    }
-  }
-  const update = () => {
-    const m = modeSel.value;
-    for (const e of entries) {
-      const off = e.offWhen(m);
-      e.inputs.forEach(i => { i.disabled = off; i.style.opacity = off ? '0.45' : ''; });
-      e.note.style.display = off ? '' : 'none';
-    }
-  };
-  modeSel.addEventListener('change', update);
-  getters.__modeLinkUpdate = update;
-  update();
 }
 
 /* duration_sec 指定中は「時間刻み fps」が無視される（dt = duration/frames）ことを
@@ -939,6 +1119,7 @@ window.__mergeExtraKeys = mergeExtraKeys;
 function collect(verb) {
   const fields = {}, yamlBlocks = {};
   for (const [key, getter] of Object.entries(formValues[verb])) {
+    if (!getter.set || fieldNode(key)?.hidden) continue;
     if (getter.isYaml) {
       const text = getter();
       if (text && text.trim()) yamlBlocks[key] = text;
@@ -1004,25 +1185,28 @@ function renderExtraKeys() {
 const SCENARIOS = {
   absolute: {label: tr('絶対軌道'), desc: tr('地球を周回する衛星の軌道・姿勢を確認'), verb: 'render'},
   relative: {label: tr('相対軌道'), desc: tr('ターゲットと観測側の接近・周回・近接撮像'), verb: 'relative'},
+  rotation: {label: tr('単機回転'), desc: tr('軌道運動を含めずに1機の姿勢変化を確認'), verb: 'rotation'},
   ground: {label: tr('地上観測'), desc: tr('地上の望遠鏡から見える像と明るさを確認'), verb: 'groundobs'},
 };
 // 用途で分類する（計算法が絶対軌道でも用途が相対撮像なら relative）。
 // 配布に含めないプリセット（internal/presets/）は YAML 先頭の '# mrender-gui: [...]' 行で自己記述する。
 // earth_beauty は差分プリセットなので、単独のターゲットとしては扱わない。
 const PRESET_CATALOG = {
+  'lightcurve_pass.yaml': ['ground', '低軌道衛星', '日照中の上空通過', 'lightcurve'],
   'iss.yaml': ['absolute', 'ISS', '標準軌道', 'render'],
   'csv_attitude_orbit.yaml': ['absolute', 'CSV軌道・姿勢', 'CSVから再生', 'render'],
   'multi_object.yaml': ['absolute', '複数物体', '複数物体の軌道', 'render'],
   'earth_beauty.yaml': ['absolute', '*', '地球背景を高品質化（追加適用）', null, true],
   'relative_view.yaml': ['absolute', '複数物体', '2機の軌道CSV・機載カメラ', 'onboard'],
   'oos_hubble.yaml': ['relative', 'Hubble', '近接検査・30 m', 'relative'],
-  'relative_static.yaml': ['relative', '汎用衛星', '固定配置', 'relative'],
+  'relative_static.yaml': ['relative', '汎用衛星', '相対状態CSVの再生', 'relative'],
+  'pv_hubble_orbit.yaml': ['relative', 'Hubble', '太陽電池の発電量', 'relative'],
   'relative_tumble.yaml': ['relative', '汎用衛星', 'タンブリング', 'relative'],
   'groundobs_hubble.yaml': ['ground', 'Hubble', '標準観測', 'groundobs'],
   'groundobs_hubble_turbulence.yaml': ['ground', 'Hubble', '大気揺らぎあり', 'groundobs'],
   'groundobs_geo_point.yaml': ['ground', '汎用GEO衛星', '定点観測', 'groundobs'],
   'groundobs_geo_survey.yaml': ['ground', '汎用GEO衛星', 'サーベイ', 'groundobs'],
-  'groundobs_kupt.yaml': ['ground', '汎用GEO衛星', 'KUPT観測', 'groundobs'],
+  'groundobs_kupt.yaml': ['ground', '汎用GEO衛星', 'KUPT機材を追加適用', 'groundobs', true],
   'rotation_hubble.yaml': ['rotation', 'Hubble', '単機タンブリング', 'rotation'],
 };
 let currentScenario = localStorage.getItem('mrender.scenario') || 'absolute';
@@ -1043,7 +1227,12 @@ function presetMeta(path) {
     : {scenario: '*', target: 'カスタム', label: presetBase(path), verb: null};
 }
 function scenarioPresets() {
-  return STATE.files.preset.filter(p => ['*', currentScenario].includes(presetMeta(p).scenario));
+  return STATE.files.preset.filter(p => {
+    const m = presetMeta(p);
+    if (currentVerb === 'lightcurve')
+      return m.scenario === '*' || m.verb === 'lightcurve' || (m.scenario === 'absolute' && !m.overlay);
+    return ['*', currentScenario].includes(m.scenario) && m.verb !== 'lightcurve';
+  });
 }
 function modelLabel(path) { return tr(STATE.files.model_labels?.[path] || path.replace(/^(internal\/)?models\//, '')); }
 function fillSelect(el, options, value) {
@@ -1054,7 +1243,10 @@ function captureDraft() {
   if (!formValues[currentVerb]) return;
   const values = {};
   for (const [key, getter] of Object.entries(formValues[currentVerb])) {
-    if (getter.set) values[key] = getter();
+    if (getter.set) {
+      const cells = fieldNode(key).querySelectorAll('.vec input');
+      values[key] = cells.length ? [...cells].map(c => c.value) : getter();
+    }
   }
   scenarioDrafts[currentScenario] = {
     verb: currentVerb, target: pendingSelection?.target ?? currentTarget, preset: loadedPresetPath,
@@ -1062,22 +1254,22 @@ function captureDraft() {
     extras: {...(EXTRA_KEYS[currentVerb] || {})},
     sections: Array.from($('#form').querySelectorAll('details.section'), d => d.open),
   };
+  scenarioDrafts[currentScenario + '/' + currentVerb] = scenarioDrafts[currentScenario];
 }
 function restoreValues(values) {
   const getters = formValues[currentVerb];
   for (const [key, value] of Object.entries(values)) getters[key]?.set?.(value);
   getters.__fpsLinkUpdate?.();
-  getters.__modeLinkUpdate?.();
 }
-function switchScenario(scenario) {
-  if (scenario === currentScenario) return;
+function switchScenario(scenario, forceVerb = '') {
+  if (scenario === currentScenario && !forceVerb) return;
   captureDraft();
   setPresetLoading(false);
   ++presetRequest; // 遅れて返った別タブのプリセットを現在のフォームへ適用しない
   currentScenario = scenario;
   localStorage.setItem('mrender.scenario', scenario);
-  const draft = scenarioDrafts[scenario];
-  currentVerb = draft?.verb || SCENARIOS[scenario]?.verb || 'modelview';
+  const draft = forceVerb ? scenarioDrafts[scenario + '/' + forceVerb] : scenarioDrafts[scenario];
+  currentVerb = forceVerb || draft?.verb || SCENARIOS[scenario]?.verb || 'modelview';
   if (scenario === 'modelview') {
     if (LIVE.playing) livePlayToggle();
     LIVE.frame = 0;
@@ -1092,12 +1284,21 @@ function switchScenario(scenario) {
   }
   buildTabs();
   buildPresets();
-  if (draft) $('#presetSelect').value = draft.selected;
-  setStatus(tr(draft ? '編集中の設定を復元しました' : scenario === 'modelview' ? 'モデルを選んでマウスで形状を確認できます' : scenario === 'relative' ? 'chief・deputyとカメラをそれぞれ選択できます' : 'ターゲットを選ぶとプリセットを読み込みます'));
+  $('#presetSelect').value = draft?.selected || '';
+  $('#loadPresetBtn').disabled = !$('#presetSelect').value;
+  $('#settingsScroll').scrollTop = 0;
+  $('#right').scrollTop = 0;
+  setStatus(draft ? tr('編集中の設定を復元しました') : '');
   syncQuickControls();
   liveOnFormRebuilt();
-  if (currentVerb !== 'modelview' && !LIVE.on) liveToggleOnOff();
+  if (!draft && currentScenario === 'ground') loadGroundExample();
+  if (currentVerb !== 'modelview' && !LIVE.on && !LIVE.paused) liveToggleOnOff();
   liveScheduleUpdate(0, false);
+}
+function loadGroundExample() {
+  const example = currentVerb === 'lightcurve' ? 'lightcurve_pass' : 'groundobs_geo_point';
+  const path = STATE.files.preset.find(p => p === 'presets/' + example + '.yaml');
+  if (path) return loadPreset(path);
 }
 function buildTabs() {
   const nav = $('#scenarioTabs');
@@ -1127,9 +1328,10 @@ function buildPresets() {
   currentTarget = $('#targetSelect').value;
   const options = paths.filter(p => {
     const m = presetMeta(p);
-    return currentScenario === 'relative' || m.target === '*' || m.target === currentTarget;
+    if (m.overlay && m.scenario === 'ground' && !currentTarget) return false;
+    return !currentTarget || currentScenario === 'relative' || m.target === '*' || m.target === currentTarget;
   });
-  fillSelect($('#presetSelect'), [['', tr('プリセットを選択')], ...options.map(p => [p, (currentScenario === 'relative' ? tr(presetMeta(p).target) + ' / ' : '') + tr(presetMeta(p).label)])], keep);
+  fillSelect($('#presetSelect'), [['', tr('プリセットを選択')], ...options.map(p => [p, ((currentScenario === 'relative' || !currentTarget) && presetMeta(p).target !== '*' ? tr(presetMeta(p).target) + ' / ' : '') + tr(presetMeta(p).label)])], keep);
   $('#presetSelect').disabled = !options.length;
   $('#loadPresetBtn').disabled = !$('#presetSelect').value;
 }
@@ -1162,19 +1364,24 @@ function syncQuickControls() {
   updateObjectViewer();
   $('#quickSetup label').textContent = tr(viewer ? 'モデル' : 'ターゲット');
   const g = formValues[currentVerb] || {};
-  $('#quickViewLabel').hidden = !g.view_mode;
+  $('#quickViewLabel').hidden = !g.view_mode || currentVerb === 'lightcurve';
   if (g.view_mode) $('#quickView').value = g.view_mode() || 'inertial';
-  $('#quickVideoLabel').hidden = !g.make_video;
+  $('#quickVideoLabel').hidden = !g.make_video || ['lightcurve', 'preview'].includes(currentVerb);
   if (g.make_video) $('#quickVideo').checked = !!g.make_video();
   $('#groundMethodLabel').hidden = currentScenario !== 'ground';
   $('#groundMethod').value = currentVerb === 'lightcurve' ? 'lightcurve' : 'groundobs';
   $('#engineSelect').value = currentVerb;
-  if (currentVerb !== 'relative') $('#selectionSummary').textContent = viewer ? (currentTarget ? modelLabel(currentTarget) : tr('サンプルキューブ')) : tr(currentTarget || '手動設定')
-    + ' / ' + (loadedPresetPath ? tr(presetMeta(loadedPresetPath).label) : tr('フォームで編集'));
+  updateInputGuide();
+  $('#selectionSummary').textContent = viewer && currentTarget ? modelLabel(currentTarget) : '';
 }
 function changeEngine(verb) {
   if (verb === currentVerb) return;
-  if (verb === 'modelview') { switchScenario('modelview'); return; }
+  const scenario = ({relative:'relative', rotation:'rotation', modelview:'modelview',
+                     groundobs:'ground', lightcurve:'ground'})[verb] || 'absolute';
+  if (scenario !== currentScenario || scenario === 'ground') {
+    switchScenario(scenario, verb);
+    return;
+  }
   ++presetRequest;
   setPresetLoading(false);
   const related = ['render', 'onboard', 'preview', 'lightcurve'];
@@ -1186,6 +1393,7 @@ function changeEngine(verb) {
   EXTRA_KEYS[verb] = extras;
   if (!preserve) { currentTarget = ''; loadedPresetPath = ''; }
   buildForm(verb);
+  if (verb === 'onboard' && values.view_mode === 'inertial') values.view_mode = 'satellite';
   if (preserve) restoreValues(values);
   buildPresets();
   syncQuickControls();
@@ -1203,7 +1411,10 @@ function setPresetLoading(loading, previousTarget = currentTarget) {
   if (!loading) pendingSelection = null;
   $('#form').inert = loading;
   $('#quickOptions').inert = loading;
+  $('#relativeObjects').inert = loading;
+  $('#useExample').disabled = loading;
   for (const id of ['renderBtn', 'previewBtn', 'saveBtn', 'yamlBtn']) $('#' + id).disabled = loading;
+  if (!loading) updateInputGuide();
 }
 async function loadPreset(path, previousTarget = currentTarget) {
   path = path || $('#presetSelect').value;
@@ -1212,7 +1423,7 @@ async function loadPreset(path, previousTarget = currentTarget) {
   const request = ++presetRequest;
   setPresetLoading(true, previousTarget);
   setStatus(tr('{name} を読み込み中…', {name: tr(meta.label)}));
-  const verb = meta.overlay ? currentVerb : meta.verb || currentVerb;
+  const verb = meta.overlay || currentVerb === 'lightcurve' ? currentVerb : meta.verb || currentVerb;
   try {
     const data = await api(`/api/preset?path=${encodeURIComponent(path)}&verb=${verb}`);
     if (request !== presetRequest) return;
@@ -1229,14 +1440,18 @@ async function loadPreset(path, previousTarget = currentTarget) {
     }
     setExtraKeys(currentVerb, extras);
     getters.__fpsLinkUpdate?.();
-    getters.__modeLinkUpdate?.();
     loadedPresetPath = path;
     if (!meta.overlay) currentTarget = meta.target;
+    if (currentVerb === 'lightcurve' || currentVerb === 'preview') getters.make_video?.set(false);
+    LIVE.frame = getters.start_frame?.() || 0;
+    LIVE.timeS = null;
+    $('#settingsScroll').scrollTop = 0;
+    $('#right').scrollTop = 0;
     buildPresets();
     $('#presetSelect').value = path;
     $('#loadPresetBtn').disabled = false;
     syncQuickControls();
-    setStatus(tr(meta.overlay ? '{name} を追加適用しました' : '{name} を読み込みました', {name: tr(meta.label)}));
+    setStatus(meta.overlay ? tr('設定を追加適用しました') : '');
     liveOnFormRebuilt();
     liveScheduleUpdate(0, false);
   } catch (e) {
@@ -1263,10 +1478,8 @@ function syncRelativeObjects() {
   }
   const mode = g.camera_mode?.() || 'manual';
   $('#relativeCameraSelect').value = mode;
-  $('#selectionSummary').textContent = 'chief: ' + (g.chief_model?.() ? modelLabel(g.chief_model()) : tr('簡易衛星')) + ' / deputy: ' + (g.deputy_model?.() ? modelLabel(g.deputy_model()) : tr('簡易衛星'));
-  for (const key of ['camera_origin', 'camera_target', 'camera_up']) {
-    $('#form [data-key="' + key + '"]')?.querySelectorAll('input').forEach(el => el.disabled = mode !== 'manual');
-  }
+  $('#selectionSummary').textContent = '';
+  $('#dragHint').hidden = mode !== 'manual';
 }
 const objectSelectionVersion = {chief: 0, deputy: 0};
 async function selectRelativeObject(role) {
@@ -1275,7 +1488,7 @@ async function selectRelativeObject(role) {
   const path = $('#' + role + 'ObjectSelect').value;
   g[role + '_model'].set(path || null);
   if (role === 'chief') g.hide_chief?.set(false);
-  g[role + '_scale'].set(.001); // model file units are metres; relative scene units are km
+  g[role + '_scale'].set(path ? .001 : STATE.verbs.relative.defaults[role + '_scale']); // model file units are metres; relative scene units are km
   g[role + '_parts']?.set(null);
   g[role + '_bsdf']?.set(null);
   try {
@@ -1293,10 +1506,13 @@ async function selectRelativeObject(role) {
 
 function bindScenarioControls() {
   $('#rotationBtn').onclick = () => switchScenario('modelview');
+  $('#collapseAll').onclick = () => {
+    $('#form').querySelectorAll('details').forEach(d => d.open = false);
+  };
   $('#modelFitBtn').onclick = () => objectViewer?.fit();
   for (const role of ['chief', 'deputy']) $('#' + role + 'ObjectSelect').onchange = () => selectRelativeObject(role);
   $('#relativeCameraSelect').onchange = () => {
-    formValues.relative.camera_mode.set($('#relativeCameraSelect').value);
+    setField('camera_mode', $('#relativeCameraSelect').value);
     syncRelativeObjects(); liveOnFormRebuilt(); liveScheduleUpdate(0, false);
   };
   $('#targetSelect').onchange = () => {
@@ -1311,9 +1527,15 @@ function bindScenarioControls() {
     currentTarget = $('#targetSelect').value;
     ++presetRequest;
     buildPresets();
-    const first = scenarioPresets().find(p => presetMeta(p).target === currentTarget);
+    const first = scenarioPresets().find(p => !presetMeta(p).overlay && presetMeta(p).target === currentTarget);
     if (first) loadPreset(first, previousTarget);
-    else { setPresetLoading(false); loadedPresetPath = ''; syncQuickControls(); }
+    else {
+      setPresetLoading(false);
+      loadedPresetPath = ''; EXTRA_KEYS[currentVerb] = {};
+      buildForm(currentVerb); $('#presetSelect').value = '';
+      $('#loadPresetBtn').disabled = true;
+      syncQuickControls(); setStatus(''); liveScheduleUpdate(0, false);
+    }
   };
   $('#presetSelect').onchange = () => {
     $('#loadPresetBtn').disabled = !$('#presetSelect').value;
@@ -1322,13 +1544,19 @@ function bindScenarioControls() {
   $('#engineSelect').onchange = () => changeEngine($('#engineSelect').value);
   $('#groundMethod').onchange = () => changeEngine($('#groundMethod').value);
   $('#quickView').onchange = () => {
-    formValues[currentVerb].view_mode.set($('#quickView').value);
+    setField('view_mode', $('#quickView').value);
     liveOnFormRebuilt(); liveScheduleUpdate(0, false);
   };
   $('#quickVideo').onchange = () => {
-    formValues[currentVerb].make_video.set($('#quickVideo').checked);
+    setField('make_video', $('#quickVideo').checked);
   };
-  $('#form').addEventListener('input', syncQuickControls);
+  $('#form').addEventListener('input', ev => {
+    if (currentVerb === 'onboard' && ev.target.id === 'param_view_mode' && ev.target.value === 'inertial') {
+      changeEngine('render');
+      return;
+    }
+    syncQuickControls();
+  });
   $('#form').addEventListener('change', syncQuickControls);
 }
 
@@ -1349,38 +1577,65 @@ function currentMachine() {
   return (sel && sel.value) || 'local';
 }
 
+function backendLabel(machine, variant) {
+  const device = variant?.startsWith('cuda_') ? 'GPU (CUDA)' : variant?.startsWith('llvm_') ? 'CPU (LLVM)' : variant;
+  return [machine, device].filter(Boolean).join(' · ');
+}
+
 async function initMachines() {
   // gui_hosts.json にリモート定義がなければセレクタごと出さない
   const d = await api('/api/machines');
   if (!d.machines || d.machines.length <= 1) return;
   const sel = $('#machineSel');
-  sel.innerHTML = d.machines.map(m =>
-    `<option value="${m}">${m === 'local' ? tr('local（このマシン）') : m}</option>`).join('');
-  sel.value = d.live_machine || 'local';
+  let selected = d.live_machine || 'local';
+  fillSelect(sel, d.machines.map(m => [m, m === 'local' ? tr('local（このマシン）') : m]), selected);
   $('#machineBar').style.display = 'inline-flex';
   sel.onchange = async () => {
     const machine = sel.value;
+    sel.disabled = true;
+    LIVE.machineEpoch++;
+    LIVE.stale = true;
+    clearTimeout(LIVE.updateTimer);
+    LIVE.pending = false;
+    if (LIVE.playing) livePlayToggle();
     try {
       // ライブプレビュー worker も同じマシンへ切替（次の更新で遅延起動）
       await api('/api/live/machine', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ machine }),
       });
+      selected = machine;
+      // 新ワーカーのgenは1から始まる．旧ワーカーと同じ番号でも画像を再取得する．
+      Object.assign(LIVE, {gen:-1, started:false, backend:'', lastMs:null, lastStatus:'',
+                           camera:null, timeS:null, refined:false, simplified:false, pendingRefine:false});
+      $('#liveImg').style.visibility = 'hidden';
+      $('#observationReadout').hidden = true;
+      liveClearError();
       toast(tr('実行マシン: {m}', {m: machine}));
+    } catch (e) {
+      sel.value = selected;
+      setStatus(tr('マシン切替エラー') + ': ' + e.message, true);
+    } finally {
+      sel.disabled = false;
+      liveRenderStatus();
       if (LIVE.on && liveVerbUsable()) liveScheduleUpdate(0);
-    } catch (e) { toast(tr('マシン切替エラー') + ': ' + e.message); }
+    }
   };
 }
 
 /* ---------------- 実行・ジョブ ---------------- */
 async function startRender(previewMode) {
+  updateInputGuide();
+  if ($('#renderBtn').disabled) return;
   const { fields, yaml_blocks } = collect(currentVerb);
   let verb = currentVerb;
   if (previewMode) {
+    fields.make_video = false;
     if (verb === 'render' || verb === 'onboard' || verb === 'lightcurve') {
       verb = 'preview';
     } else {
       fields.frames = 1;
+      if (verb === 'relative') fields.jobs = 1;
       fields.samples = Math.min(fields.samples || 64, 32);
     }
   }
@@ -1391,10 +1646,68 @@ async function startRender(previewMode) {
       body: JSON.stringify({ verb, name: fields.primary_name || verb, fields, yaml_blocks,
                              machine: currentMachine() }),
     });
-    setStatus(tr('ジョブ {id} を開始（{dir}）', {id: st.id, dir: st.run_dir}));
+    setStatus('');
+    toast(tr('ジョブ {id} を開始（{dir}）', {id: st.id, dir: st.run_dir}));
     renderJob(st);
+    $('#jobs').scrollIntoView({block:'start'});
     pollJob(st.id);
-  } catch (e) { setStatus(e.message, true); }
+  } catch (e) {
+    if (e.field && fieldNode(e.field)) {
+      setStatus('');
+      $('#setupProblems').replaceChildren(smallButton('↗ ' + e.message, () => goToField(e.field)));
+      goToField(e.field);
+    } else {
+      setStatus(e.message, true);
+      $('#status').scrollIntoView({block:'center'});
+    }
+  }
+}
+
+/* 光度曲線の横軸は先頭サンプルからの経過時間．欠測区間は結ばない． */
+async function plotPhotometry(box, path, relative) {
+  if (!path || box.dataset.source === path) return;
+  box.dataset.source = path;
+  const res = await fetch('/api/file?path=' + encodeURIComponent(path));
+  if (!res.ok || Number(res.headers.get('Content-Length')) > 4000000) return;
+  const series = Setup.photometry(await res.text(), relative ? 'rel_mag' : 'mag_obs');
+  if (!series) return;
+  const {points, duration, bright, faint} = series;
+  const axis = relative ? tr('相対等級 [mag]') : tr('観測等級 [mag]');
+  const timeLabel = tr('経過時間 [s]');
+  const width = 560, height = 160;
+  const left = 62, right = width-27, top = 32, bottom = height-32;
+  const x = t => left + (right-left)*t/duration;
+  // 小さな数値揺らぎを過度に拡大しない．明るい側を上に置く．
+  const span = Math.max(.1, faint - bright);
+  const minimum = (bright+faint-span)/2;
+  const y = mag => top + (bottom-top)*(mag-minimum)/span;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', axis + ' ' + bright + ' – ' + faint + ' / ' + duration + ' s');
+  function add(tag, attrs, text) {
+    const el = document.createElementNS(svg.namespaceURI, tag);
+    for (const [name,value] of Object.entries(attrs)) el.setAttribute(name, value);
+    if (text != null) el.textContent = text;
+    svg.appendChild(el);
+  }
+  add('text', {x:left,y:16}, axis);
+  for (const f of [0,.5,1]) {
+    const tick = minimum + span*f;
+    add('line', {x1:left,x2:right,y1:y(tick),y2:y(tick),stroke:'var(--border)'});
+    add('text', {x:left-9,y:y(tick)+4,'text-anchor':'end'}, tick.toFixed(span < 0.2 ? 3 : 2));
+    add('text', {x:x(f*duration),y:bottom+15,'text-anchor':'middle'}, Number((duration*f).toPrecision(4)));
+  }
+  add('text', {x:x(duration/2),y:height-1,'text-anchor':'middle'},timeLabel);
+  let d = '', moving = true;
+  for (const [t,m] of points) {
+    if (m == null) { moving = true; continue; }
+    d += (moving ? 'M' : 'L') + x(t).toFixed(2) + ',' + y(m).toFixed(2);
+    if (moving) d += 'h0';
+    moving = false;
+  }
+  add('path',{d,fill:'none',stroke:'var(--accent2)','stroke-linecap':'round','stroke-width':2.3});
+  box.replaceChildren(svg);
 }
 
 function renderJob(st) {
@@ -1416,6 +1729,8 @@ function renderJob(st) {
       </div>
       <div class="progress" style="display:none"><div style="width:0%"></div></div>
       <img class="frame" style="display:none" alt="最新フレーム">
+      <div class="j-result"></div>
+      <div class="j-chart"></div>
       <div class="j-outputs"></div>
       <details><summary class="muted">ログ</summary><pre class="j-log"></pre></details>
     `;
@@ -1426,15 +1741,42 @@ function renderJob(st) {
     jobs.prepend(el);
   }
 
+  const result = el.querySelector('.j-result');
+  if (st.summary) {
+    const data = st.summary;
+    const parts = [];
+    if (data.measured > 1) {
+      const path = st.outputs.find(p => /\/(light_curve|observation)\.csv$/.test(p));
+      plotPhotometry(el.querySelector('.j-chart'), path, st.verb === 'lightcurve').catch(() => {});
+    }
+    if (data.measured != null) {
+      parts.push(tr('測光 {n}/{total} 点', {n:data.measured,total:data.samples}));
+      if (!data.measured) parts.push(tr('観測地，時刻，日照と視野を確認．'));
+    }
+    const best = data.sweep;
+    if (best) {
+      parts.push(tr(best.recommended ? '推奨' : '条件未達') + '  ·  ' + best.unit + ' ' + best.gain +
+        '  /  ' + best.exposure_s + ' s  /  ' + tr('最小SNR {snr}', {snr:best.snr_min.toFixed(2)}));
+      if (best.source && best.unit !== 'e⁻/ADU')
+        parts.push(tr('実機への適用前にゲイン表の出典と撮影モードを確認．'));
+      if (best.overlaps) parts.push(tr('露光時間がフレーム間隔を超過．'));
+    }
+    result.textContent = parts.join('　');
+    result.classList.toggle('warning', !data.measured || (!!best && !best.recommended));
+  }
   const badgeClass = (st.status === 'running' || st.status === 'syncing') ? 'running'
     : (st.status === 'done' ? 'done' : 'error');
   el.querySelector('.j-verb').textContent = st.verb;
   el.querySelector('.j-name').textContent =
-    st.name + (st.machine && st.machine !== 'local' ? ` @${st.machine}` : '');
+    [st.name === st.verb ? '' : st.name, backendLabel(st.machine, st.variant)].filter(Boolean).join(' · ');
+  if (st.sync_error) {
+    result.textContent = tr('計算結果の転送に失敗．リモートの保存先とログを確認．') + ' ' + st.sync_error;
+    result.classList.add('warning');
+  }
   const badge = el.querySelector('.j-badge');
   badge.className = 'badge j-badge ' + badgeClass;
   badge.textContent = st.status;
-  el.querySelector('.j-frames').textContent =
+  el.querySelector('.j-frames').textContent = st.verb === 'lightcurve' ? 'CSV' :
     tr('{n} フレーム', {n: `${st.frames_done}${st.total_frames ? '/' + st.total_frames : ''}`});
   el.querySelector('.j-cancel').style.display = st.status === 'running' ? '' : 'none';
   el.querySelector('.j-rundir').textContent = st.run_dir;
@@ -1460,7 +1802,7 @@ function renderJob(st) {
 
   const outputs = (st.outputs && st.outputs.length)
     ? st.outputs.map(o =>
-        `<a href="/api/file?path=${encodeURIComponent(o)}" target="_blank">${o.split('/').pop()}</a>`).join(' ')
+        `<a href="/api/file?path=${encodeURIComponent(o)}" target="_blank">${escapeHtml(presetBase(o))}</a>`).join(' ')
     : '';
   const outBox = el.querySelector('.j-outputs');
   if (outBox.dataset.html !== outputs) {
@@ -1555,8 +1897,10 @@ async function loadRuns() {
       d.className = 'run';
       d.innerHTML = `
         ${r.thumb ? `<a href="/api/file?path=${encodeURIComponent(r.thumb)}" target="_blank"><img loading="lazy" src="/api/file?path=${encodeURIComponent(r.thumb)}"></a>` : '<img>'}
-        <div class="nm">${r.name}</div>
-        <div class="muted">${tr('{n} フレーム', {n: r.frame_count})} ${r.status ? '· ' + r.status : ''}</div>
+        <div class="nm">${escapeHtml(r.name)}</div>
+        <div class="muted">${escapeHtml(backendLabel(r.host, r.variant))}</div>
+        <div class="muted">${r.verb === 'lightcurve' ? 'CSV' : tr('{n} フレーム', {n: r.frame_count})} ${r.status ? '· ' + escapeHtml(r.status) : ''}</div>
+        ${(r.csv || []).map(p => `<a href="/api/file?path=${encodeURIComponent(p)}" download>${escapeHtml(presetBase(p))}</a>`).join('')}
         ${r.video ? `<a href="/api/file?path=${encodeURIComponent(r.video)}" target="_blank">${tr('▶ 動画')}</a>` : ''}
       `;
       box.appendChild(d);
@@ -1631,6 +1975,8 @@ const LIVE = {
   drag: null,
   wheelTimer: null,     // ホイール停止検出（停止後に通常品質で 1 発）
   started: false,       // /api/live/update が 1 度でも成功したか
+  machineEpoch: 0,      // マシン切替前の応答を捨てる
+  backend: '',
   failures: 0,
   lastMs: null,
   lastStatus: '',
@@ -1756,8 +2102,7 @@ async function liveEnsureYamlDicts(yamlBlocks) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ verb: currentVerb, fields: {}, yaml_blocks: yamlBlocks }),
   });
-  const cfg = (data.config && typeof data.config === 'object')
-    ? data.config : liveParseYaml(data.yaml || '');
+  const cfg = data.config;
   const dicts = {};
   if (cfg && typeof cfg === 'object') {
     // compose_config は dict 値を advanced: へ包むので取り出してトップレベルに戻す
@@ -1771,105 +2116,6 @@ async function liveEnsureYamlDicts(yamlBlocks) {
   return dicts;
 }
 
-/* PyYAML safe_dump が吐くブロックスタイル YAML の最小パーサ。
-   （js-yaml を持ち込まないための限定実装。/api/compose の正規化出力のみが対象） */
-function liveParseYaml(text) {
-  const lines = [];
-  for (const raw of String(text || '').split('\n')) {
-    if (!raw.trim() || /^\s*#/.test(raw)) continue;
-    lines.push({ indent: raw.match(/^ */)[0].length, text: raw.trim() });
-  }
-  let pos = 0;
-
-  function splitFlow(s) {
-    const out = []; let depth = 0, cur = '', quote = null;
-    for (const ch of s) {
-      if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
-      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-      if (ch === '[' || ch === '{') depth++;
-      else if (ch === ']' || ch === '}') depth--;
-      else if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
-      cur += ch;
-    }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
-  }
-
-  function scalar(s) {
-    s = String(s).trim();
-    if (s === '' || s === 'null' || s === '~') return null;
-    if (s === 'true') return true;
-    if (s === 'false') return false;
-    if (/^-?\d+$/.test(s)) return parseInt(s, 10);
-    if (/^-?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(s)) return Number(s);
-    if (s.length >= 2 && s[0] === '"' && s.endsWith('"')) {
-      return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    }
-    if (s.length >= 2 && s[0] === "'" && s.endsWith("'")) {
-      return s.slice(1, -1).replace(/''/g, "'");
-    }
-    if (s[0] === '[' && s.endsWith(']')) return splitFlow(s.slice(1, -1)).map(scalar);
-    if (s[0] === '{' && s.endsWith('}')) {
-      const o = {};
-      for (const part of splitFlow(s.slice(1, -1))) {
-        const m = part.match(/^(.*?):\s*(.*)$/);
-        if (m) o[String(scalar(m[1]))] = scalar(m[2]);
-      }
-      return o;
-    }
-    return s;
-  }
-
-  function parseNode(indent) {
-    if (pos >= lines.length || lines[pos].indent < indent) return null;
-    if (lines[pos].text === '-' || lines[pos].text.startsWith('- ')) {
-      const arr = [];
-      while (pos < lines.length && lines[pos].indent === indent
-             && (lines[pos].text === '-' || lines[pos].text.startsWith('- '))) {
-        const after = lines[pos].text.slice(1);
-        const rest = after.trim();
-        const contentIndent = indent + 1 + (after.length - after.replace(/^\s+/, '').length);
-        if (rest === '') {
-          pos++;
-          arr.push(pos < lines.length && lines[pos].indent > indent
-            ? parseNode(lines[pos].indent) : null);
-        } else if (/^(?:"[^"]*"|'[^']*'|[^:{[]+):(?:\s|$)/.test(rest)) {
-          // 「- key: value」= シーケンス要素のマップ。仮想行に置き換えて再帰
-          lines[pos] = { indent: contentIndent, text: rest };
-          arr.push(parseNode(contentIndent));
-        } else {
-          pos++;
-          arr.push(scalar(rest));
-        }
-      }
-      return arr;
-    }
-    const obj = {};
-    while (pos < lines.length && lines[pos].indent === indent) {
-      const line = lines[pos];
-      if (line.text === '-' || line.text.startsWith('- ')) break;
-      const m = line.text.match(/^(.*?):(?:\s+(.*))?$/);
-      if (!m) { pos++; continue; }
-      const key = String(scalar(m[1]));
-      const val = (m[2] || '').trim();
-      pos++;
-      if (val !== '') {
-        obj[key] = scalar(val);
-      } else {
-        const nxt = lines[pos];
-        const isDash = nxt && (nxt.text === '-' || nxt.text.startsWith('- '));
-        if (nxt && nxt.indent > indent) obj[key] = parseNode(nxt.indent);
-        else if (nxt && nxt.indent === indent && isDash) obj[key] = parseNode(indent);
-        else obj[key] = null;   // PyYAML の indentless sequence にも対応
-      }
-    }
-    return obj;
-  }
-
-  const root = parseNode(lines.length ? lines[0].indent : 0);
-  return (root && typeof root === 'object' && !Array.isArray(root)) ? root : {};
-}
-
 /* --- フォーム値の収集（既存 collect を再利用し dict 値をマージ） --- */
 async function liveCollectFields() {
   const { fields, yaml_blocks } = collect(currentVerb);
@@ -1880,14 +2126,14 @@ async function liveCollectFields() {
 
 /* --- /api/live/update --- */
 function liveScheduleUpdate(delay, interactive) {
-  if (!LIVE.on || !liveVerbUsable() || pendingSelection) return;
+  if (!LIVE.on || !liveVerbUsable() || pendingSelection || $('#setupProblems').childElementCount) return;
   clearTimeout(LIVE.updateTimer);
   LIVE.updateTimer = setTimeout(() => liveSendUpdate(interactive),
     delay == null ? LIVE_DEBOUNCE_MS : delay);
 }
 
 async function liveSendUpdate(interactive) {
-  if (!LIVE.on || !liveVerbUsable() || pendingSelection) return;
+  if (!LIVE.on || !liveVerbUsable() || $('#machineSel').disabled || pendingSelection || $('#setupProblems').childElementCount) return;
   if (LIVE.inflight) {
     LIVE.pending = true;
     LIVE.pendingInteractive = interactive;
@@ -1895,8 +2141,10 @@ async function liveSendUpdate(interactive) {
   }
   LIVE.inflight = true;
   const verb = currentVerb;
+  const epoch = LIVE.machineEpoch;
   try {
     const fields = await liveCollectFields();
+    if (epoch !== LIVE.machineEpoch || verb !== currentVerb || !LIVE.on || pendingSelection || $('#setupProblems').childElementCount) return;
     const quality = liveQuality();
     if (interactive) {
       quality.scale = liveLowerScale(quality.scale);
@@ -1913,7 +2161,7 @@ async function liveSendUpdate(interactive) {
     });
     if (!res.ok) {
       let detail = res.statusText;
-      try { const d = await res.json(); if (d && d.error) detail = d.error; } catch (e) { /* noop */ }
+      try { const d = await res.json(); if (d && d.error) detail = tr(d.error); } catch (e) { /* noop */ }
       // 400 = その verb がワーカー側でまだ未対応（バックエンド拡張の途中など）。
       // 致命扱いにはせず、エラーバナーだけ出して UI は生かしておく。
       const fatal = (res.status === 404 || res.status === 501);
@@ -1922,11 +2170,13 @@ async function liveSendUpdate(interactive) {
         { fatal, tagged: true });
     }
     await res.json().catch(() => ({}));
+    if (epoch !== LIVE.machineEpoch || verb !== currentVerb) return;
     LIVE.started = true;
     LIVE.stale = false;
     liveClearError();
     liveStartPolling();
   } catch (e) {
+    if (epoch !== LIVE.machineEpoch || verb !== currentVerb) return;
     // 更新が通らなかった間にワーカーが保持している画像は「別 verb / 古い設定」の
     // 可能性があるので、次に成功するまで表示を差し替えない
     LIVE.stale = true;
@@ -1957,12 +2207,14 @@ async function livePoll() {
   // 注: document.hidden はここでは見ない。埋め込み WebView 等では常に
   // hidden=true を返す環境があり、その場合ポーリングが一切走らなくなる。
   // タブ非表示時の省電力は visibilitychange リスナー（タイマー停止）で行う。
-  if (!LIVE.on || LIVE.polling) return;
+  if (!LIVE.on || LIVE.polling || LIVE.stale || !LIVE.started) return;
+  const epoch = LIVE.machineEpoch;
   LIVE.polling = true;
   try {
     LIVE.tick++;
     const knownGen = LIVE.pendingRefine ? -1 : LIVE.gen;
-    const res = await fetch(`/api/live/frame?known_gen=${knownGen}`, { cache: 'no-store' });
+    const res = await fetch(`/api/live/frame?known_gen=${knownGen}&known_refined=${Number(LIVE.refined)}`, { cache: 'no-store' });
+    if (epoch !== LIVE.machineEpoch) return;
     if (res.status === 304) { /* 変化なし */ }
     else if (res.status === 404 || res.status === 502 || res.status === 503) {
       // まだ 1 枚も出来ていない / ワーカー起動中。エラーではないので黙って待つ
@@ -1977,10 +2229,11 @@ async function livePoll() {
       const status = res.headers.get('X-Live-Status') || '';
       const ms = res.headers.get('X-Live-Ms');
       const blob = await res.blob();
-      if (!LIVE.stale) {
+      if (!LIVE.stale && epoch === LIVE.machineEpoch) {
         if (blob.size > 0) {
           const url = URL.createObjectURL(blob);
           $('#liveImg').src = url;
+          $('#liveImg').style.visibility = '';
           if (LIVE.blobUrl) URL.revokeObjectURL(LIVE.blobUrl);
           LIVE.blobUrl = url;
         }
@@ -1995,7 +2248,7 @@ async function livePoll() {
       }
     }
     LIVE.failures = 0;
-    if (LIVE.tick % 4 === 0) await livePollStatus();
+    if (epoch === LIVE.machineEpoch && LIVE.tick % 4 === 0) await livePollStatus();
   } catch (e) {
     LIVE.failures = (LIVE.failures || 0) + 1;
     const dead = LIVE.failures >= 5;   // 落ちているサーバーへの連打を止める
@@ -2007,6 +2260,7 @@ async function livePoll() {
 }
 
 async function livePollStatus() {
+  const epoch = LIVE.machineEpoch;
   try {
     const res = await fetch('/api/live/status', { cache: 'no-store' });
     if (!res.ok) {
@@ -2016,8 +2270,11 @@ async function livePollStatus() {
       return;
     }
     const st = await res.json();
+    if (epoch !== LIVE.machineEpoch || LIVE.stale || (st.verb && st.verb !== currentVerb)) return;
+    LIVE.backend = st.running ? backendLabel(st.machine, st.variant) : '';
+    updateObservation(st);
     if (st.last_ms != null) LIVE.lastMs = Number(st.last_ms);
-    if (st.refined != null) LIVE.refined = !!st.refined;
+    // refinedは取得したPNGのヘッダと同期する．先にstatusで更新すると最終画像を取り逃す．
     // 注: simplified は /status からは取らない。「いま表示している画像が簡易化
     // されているか」は画像と一緒に来る X-Live-Simplified だけが正しく、status は
     // 「ワーカーの最新 PNG」を指すので、ポーリングの隙間で食い違ってバッジが
@@ -2061,6 +2318,7 @@ function liveRenderStatus() {
   if (!LIVE.on) return;
   const q = liveQuality();
   const parts = [];
+  if (LIVE.backend) parts.push(escapeHtml(LIVE.backend));
   parts.push(`gen ${LIVE.gen < 0 ? '—' : LIVE.gen}`);
   parts.push(LIVE.lastMs != null ? `${Math.round(LIVE.lastMs)} ms` : '— ms');
   const statusLabel = LIVE.lastStatus === 'rendering' ? `<span class="st-run">${tr('レンダ中')}</span>`
@@ -2071,7 +2329,7 @@ function liveRenderStatus() {
   parts.push(LIVE.refined ? '<span class="st-ok">refined</span>'
     : LIVE.simplified ? `<span class="st-simp" title="${tr('操作中の簡易化描画（大気/雲/夜光/星空オフ・低バウンス）')}">${tr('簡易')}</span>`
     : '<span class="muted">preview</span>');
-  parts.push(`${Math.round(q.scale * 100)}% / ${q.spp} spp` + (q.refine ? ` → ${q.refine_spp} spp` : ''));
+  parts.push((currentVerb === 'groundobs' ? '' : Math.round(q.scale * 100) + '% / ') + q.spp + ' spp' + (q.refine ? ` → ${q.refine_spp} spp` : ''));
   $('#liveStatus').innerHTML = parts.join('<span class="muted">·</span>');
 
   const overlay = $('#liveOverlay');
@@ -2138,7 +2396,7 @@ function liveAnglesToSun(az, el, len) {
  *   none   = rotation（シーンの太陽は固定なのでウィジェット非表示） */
 function liveSunMode() {
   const g = liveGetters();
-  if (g.sun_direction) return 'vector';
+  if (g.sun_direction) return g.mode?.() === 'absolute' ? 'none' : 'vector';
   if (g.sun_angle) return 'angle';
   return 'none';
 }
@@ -2187,7 +2445,7 @@ function liveSyncSunAngle() {
   slider.disabled = rotating;
   slider.title = rotating
     ? tr('「太陽を回す」が ON のため無効です（フレームごとに自動回転します）') : '';
-  if (!auto) slider.value = String(Math.round(Number(raw)));
+  if (!auto) slider.value = String(Math.round(((Number(raw) + 180) % 360 + 360) % 360 - 180));
   $('#liveSunAngleLabel').textContent = rotating ? tr('自動回転')
     : (auto ? tr('自動') : `${Math.round(Number(slider.value))}°`);
   const autoBtn = $('#liveSunAngleAuto');
@@ -2298,7 +2556,7 @@ function liveUpdateCamHint() {
   if (!btn) return;
   const show = liveIsCamOverrideVerb() && liveVerbUsable();
   const has = show && liveHasCamOverride();
-  btn.style.display = show ? '' : 'none';
+  btn.style.display = has ? '' : 'none';
   btn.textContent = tr(currentVerb === 'modelview' ? '全体を表示' : 'カメラ上書き解除');
   btn.disabled = show && !has;
   btn.classList.toggle('on', has);
@@ -2426,7 +2684,7 @@ function liveBindViewport() {
 function liveSyncAspect() {
   const w = Math.max(1, Math.round(liveGetNum('width', 640)));
   const h = Math.max(1, Math.round(liveGetNum('height', 480)));
-  $('#liveImg').style.aspectRatio = `${w} / ${h}`;
+  $('#liveImg').style.aspectRatio = currentVerb === 'groundobs' ? '1' : `${w} / ${h}`;
 }
 
 function liveSyncFromForm() {
@@ -2444,6 +2702,7 @@ function liveOnFormRebuilt() {
   if (verbChanged) {
     // 別 verb の解決済みカメラ・時刻・画像を引きずらない
     LIVE.verb = currentVerb;
+    $('#liveImg').style.visibility = 'hidden';
     LIVE.camera = null;
     LIVE.timeS = null;
     LIVE.gen = -1;
@@ -2468,8 +2727,15 @@ function updateLivePanel() {
   const schema = STATE.verbs[currentVerb];
   $('#liveVerbLabel').textContent = `— ${SCENARIOS[currentScenario]?.label || tr('モデル確認')}`;
   $('#liveVerbNote').style.display = LIVE_NOTE_VERBS[currentVerb] ? '' : 'none';
+  $('#liveVerbNote').textContent = currentVerb === 'lightcurve'
+    ? tr('プレビューは軌道と構図の確認用．「光度曲線を計算」で相対等級をCSVに保存．')
+    : tr('「レンダリング開始」で各時刻の画像と等級を保存．');
   $('#liveBody').style.display = LIVE.on ? '' : 'none';
-  $('#liveToggle').textContent = tr(LIVE.on ? 'ライブプレビュー OFF' : 'ライブプレビュー ON');
+  $('#liveToggle').textContent = tr(LIVE.on ? 'ライブを停止' : 'ライブを開始');
+  $('#qualityOptions').hidden = !LIVE.on;
+  $('#liveScale').closest('label').hidden = currentVerb === 'groundobs';
+  $('#dragHint').hidden = currentVerb === 'groundobs' || (currentVerb === 'relative' && liveGetters().camera_mode?.() !== 'manual');
+  $('#observationReadout').hidden = true;
   $('#liveToggle').classList.toggle('on', LIVE.on);
   liveUpdateCamHint();
   if (LIVE.on) { liveStartPolling(); liveRenderStatus(); } else { liveStopPolling(); }
@@ -2513,7 +2779,9 @@ function liveOnFormInput(ev) {
 
 function liveBind() {
   liveRestorePrefs();
-  $('#liveToggle').onclick = liveToggleOnOff;
+  $('#qualityOptions').append($('.live-quality'));
+  $('.live-quality').append($('#liveStopWorker'));
+  $('#liveToggle').onclick = () => { LIVE.paused = LIVE.on; liveToggleOnOff(); };
   $('#liveStopWorker').onclick = liveStopWorker;
   $('#liveCamReset').onclick = liveClearCamOverride;
   $('#liveRetry').onclick = () => {
@@ -2976,6 +3244,7 @@ async function init() {
   $('#loadPresetBtn').onclick = () => loadPreset();
   liveBind();
   updateLivePanel();
+  if (currentVerb === 'groundobs') await loadGroundExample();
   if (!LIVE.on && currentVerb !== 'modelview') liveToggleOnOff();
   initMachines().catch(() => {});   // リモート定義が無ければ黙って非表示
   aiInit().catch(() => {});   // AI drawer は失敗しても GUI 本体に影響させない

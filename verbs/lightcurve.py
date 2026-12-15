@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime
 from typing import Dict
 
@@ -67,6 +68,9 @@ def run(args: argparse.Namespace, run_dir: RunDir | None = None) -> RunDir:
         )
         extra['light_curve_csv'] = str(light_curve_path)
         extra['frame_count'] = end_frame - start_frame
+        with light_curve_path.open(newline='') as fh:
+            measured = sum(bool(row['rel_mag']) for row in csv.DictReader(fh))
+        extra['observation_summary'] = {'samples': end_frame - start_frame, 'measured': measured}
         print(f'ライトカーブ出力: {light_curve_path}')
     except Exception as exc:
         status = f'error: {exc!r}'

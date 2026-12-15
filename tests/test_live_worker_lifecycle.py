@@ -44,6 +44,39 @@ class LiveWorkerLifecycleTests(unittest.TestCase):
             self.assertIsNone(g.LIVE['proc'])
             self.assertFalse(g.LIVE['ready'])
 
+    def test_remote_worker_version_mismatch_reports_sync_without_token(self):
+        g.LIVE.update(machine='dgx')
+        def old_worker(cmd, **kwargs):
+            kwargs['stdout'].write('live_worker.py: error: unrecognized arguments: --instance-token private-value\n')
+            kwargs['stdout'].flush()
+            proc = MagicMock(returncode=2)
+            proc.poll.return_value = 2
+            return proc
+        host = dict(ssh='dgx', dir='mRendering', variant='cuda_ad_rgb,llvm_ad_rgb')
+        with patch.dict(g.REMOTE_HOSTS, {'dgx':host}), \
+             patch.object(g, 'available_live_port', return_value=50000), \
+             patch.object(g.subprocess, 'Popen', side_effect=old_worker):
+            with self.assertRaisesRegex(RuntimeError, '同期') as raised:
+                g.ensure_live_worker()
+            self.assertNotIn('private-value', str(raised.exception))
+            self.assertFalse(g.LIVE['ready'])
+
+    def test_failed_final_sync_is_retried_and_not_reported_as_success(self):
+        proc = MagicMock(returncode=0)
+        proc.poll.return_value = 0
+        job = dict(proc=proc, id='remote1', verb='groundobs', name='unit',
+                   run_dir=self.temp.name, run_name='test', synced=False,
+                   remote=dict(ssh='dgx',dir='mRendering'), machine='dgx',
+                   total_frames=2, log_path=self.temp.name + '/log', started_at='', cmd='')
+        failed = MagicMock(returncode=23, stderr='transfer failed')
+        with patch.dict(g.JOBS, {'remote1':job}), patch.object(g,'ROOT', Path(self.temp.name)), \
+             patch.object(g.subprocess,'run',return_value=failed) as transfer:
+            g._mirror_remote_run('remote1')
+            self.assertEqual(transfer.call_count,2)
+            status = g.job_status('remote1')
+            self.assertEqual(status['status'], 'error (sync)')
+            self.assertIn('transfer failed',status['sync_error'])
+
     def test_busy_port_gets_a_different_listener(self):
         busy, free = MagicMock(), MagicMock()
         busy.__enter__.return_value = busy; free.__enter__.return_value = free

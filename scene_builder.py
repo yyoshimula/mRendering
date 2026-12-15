@@ -50,23 +50,28 @@ def compute_camera_up(camera_position: np.ndarray, camera_target: np.ndarray) ->
     return up
 
 
-def compute_image_flux(image: Any) -> tuple:
-    """レンダリング画像から総輝度と平均輝度を計算
+def compute_image_flux(image: Any, fov_x_deg: Optional[float] = None) -> tuple:
+    """透視投影像から受光面照度の総和と画素平均を計算する．
 
-    Rec.709 (sRGB) の輝度係数 (0.2126, 0.7152, 0.0722) を使用。
-    光度曲線 (light curve) 解析時に使う。
-
-    Returns:
-        (total_luminance, mean_luminance)
+    水平画角を省略した場合は従来のRec.709輝度の総和と平均を返す．
     """
-    img = np.array(image, dtype=np.float32)
+    img = np.asarray(image, dtype=np.float32)
     if img.ndim == 2:
         luminance = img
     else:
         luminance = 0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]
-    total = float(np.sum(luminance))
-    mean = float(np.mean(luminance))
-    return total, mean
+    if fov_x_deg is not None:
+        if not 0 < fov_x_deg < 180:
+            raise ValueError('light_curve_fov must be between 0 and 180 degrees')
+        h, w = luminance.shape
+        # 焦点距離1の像面で正方画素の幅を求める．画素中心(x,y)における
+        # cosθ dΩ = dx dy / (1 + x² + y²)² を掛けて受光面上で積分する．
+        pitch = 2 * np.tan(np.deg2rad(fov_x_deg) / 2) / w
+        x = (np.arange(w) + 0.5 - w / 2) * pitch
+        y = (np.arange(h) + 0.5 - h / 2) * pitch
+        luminance = luminance * (pitch / (1 + x**2 + y[:, None]**2))**2
+    total = float(np.sum(luminance, dtype=np.float64))
+    return total, total / luminance.size
 
 
 def apply_tonemap(image: Any, exposure: float = 0.0, gamma: float = 2.2) -> np.ndarray:

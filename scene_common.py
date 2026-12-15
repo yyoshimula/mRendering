@@ -46,6 +46,27 @@ SCALAR = 4
 # ---------------------------------------------------------------------------
 # 姿勢動力学
 # ---------------------------------------------------------------------------
+def frame_interval_s(frames, fps, duration_sec=None) -> float:
+    """relative，rotation，groundobsの時間刻み．指定した観測時間を優先する．"""
+    if isinstance(frames, bool) or not isinstance(frames, (int, np.integer)) or frames < 1:
+        raise ValueError('frames must be a positive integer')
+    if duration_sec is not None:
+        if not np.isfinite(duration_sec) or duration_sec <= 0:
+            raise ValueError('duration_sec must be finite and positive')
+        return float(duration_sec) / frames
+    if not np.isfinite(fps) or fps <= 0:
+        raise ValueError('fps must be finite and positive')
+    return 1.0 / fps
+
+
+def unit_quaternion(value, name: str) -> np.ndarray:
+    q = np.asarray(value, dtype=float)
+    norm = np.linalg.norm(q)
+    if q.shape != (4,) or not np.isfinite(norm) or norm < 1e-12:
+        raise ValueError(f'{name}: a finite nonzero four-component quaternion is required')
+    return q / norm
+
+
 def inertia_matrices(Ix: float, Iy: float, Iz: float) -> Tuple[np.ndarray, np.ndarray]:
     """主軸慣性モーメントから (I, I⁻¹) を作る。
 
@@ -53,6 +74,8 @@ def inertia_matrices(Ix: float, Iy: float, Iz: float) -> Tuple[np.ndarray, np.nd
     数値的に等価だが最下位ビットが揺れうるため、バッチ / ライブ両経路で
     同じ式を使い、レンダ結果のビット一致を壊さないようにしている。
     """
+    if not np.isfinite([Ix, Iy, Iz]).all() or min(Ix, Iy, Iz) <= 0:
+        raise ValueError('Ix, Iy, Iz must be finite and positive')
     I_body = np.diag([Ix, Iy, Iz])
     I_inv = np.diag([1.0 / Ix, 1.0 / Iy, 1.0 / Iz])
     return I_body, I_inv

@@ -83,6 +83,7 @@ class GuiI18nTests(unittest.TestCase):
     def setUpClass(cls):
         cls.dict = _load_dict()
         cls.index_html = (ROOT / 'gui' / 'index.html').read_text(encoding='utf-8')
+        cls.setup_js = (ROOT / 'gui' / 'setup.js').read_text(encoding='utf-8')
         cls.viewer_js = (ROOT / 'gui' / 'object_viewer.js').read_text(encoding='utf-8')
 
     def _missing(self, strings):
@@ -118,7 +119,7 @@ class GuiI18nTests(unittest.TestCase):
     def test_tr_calls_covered(self):
         pat = re.compile(r"(?:\btr|I18N\.t)\(\s*(['\"])((?:\\.|(?!\1).)*)\1")
         args = [m.group(2).replace("\\'", "'").replace('\\"', '"')
-                for src in (self.index_html, self.viewer_js) for m in pat.finditer(src)]
+                for src in (self.index_html, self.viewer_js, self.setup_js) for m in pat.finditer(src)]
         self.assertGreater(len(args), 50)
         self.assertEqual(self._missing(args), [], 'tr() 原文の未翻訳文言')
 

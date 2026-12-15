@@ -80,6 +80,7 @@ from scene_common import (  # noqa: E402
     SCALAR,
     create_axes,
     create_satellite,
+    frame_interval_s,
     inertia_matrices,
     load_model_with_parts,
     propagate_attitude,
@@ -245,7 +246,7 @@ def _run(args: argparse.Namespace) -> None:
     q = np.array([0.0, 0.0, 0.0, 1.0])  # 単位クォータニオン（恒等回転、scalar-last 規約）
     w = np.array([args.wx, args.wy, args.wz])  # 初期角速度 [rad/s]（Body 系）
 
-    dt = 1.0 / args.fps  # フレーム間の物理時間 [s]（実時間 1:1 でアニメ化）
+    dt = frame_interval_s(args.frames, args.fps)  # フレーム間の物理時間 [s]（実時間 1:1 でアニメ化）
 
     # 保存量（トルクフリーなら厳密に保存）
     # 回転運動エネルギー T = (1/2) ω·I·ω
