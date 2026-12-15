@@ -110,7 +110,7 @@ def build_relative_parser() -> argparse.ArgumentParser:
   python relative_motion.py --frames 30 --rel-position 1.5 0 0
 
   # CSV駆動（time_s, x, y, z, qx, qy, qz, qw）
-  python relative_motion.py --mode csv --rel-csv input/rel_state_sample.csv
+  python relative_motion.py --mode csv --rel-csv input/rel_state_hcw.csv
 
   # deputy をタンブリング
   python relative_motion.py --mode tumble --rel-position 1.5 0 0 \\
@@ -351,7 +351,7 @@ def build_groundobs_parser() -> argparse.ArgumentParser:
                         help='YAMLプリセットファイル（複数指定可、後のファイルが優先）')
 
     # 時間軸（UTC エポック基準）
-    parser.add_argument('--epoch-utc', type=str, default='2026-01-01T00:00:00',
+    parser.add_argument('--epoch-utc', type=str, default=None,
                         help='シミュレーション t=0 の UTC エポック（ISO 8601）。'
                              'GMST・太陽位置の計算基準になる')
     parser.add_argument('--frames', type=int, default=30, help='フレーム数')
@@ -481,6 +481,36 @@ def build_groundobs_parser() -> argparse.ArgumentParser:
     parser.add_argument('--sky-mag-arcsec2', type=float, default=21.0,
                         help='夜空背景輝度 [mag/arcsec²]（暗い空 21-22、市街地 17-19）')
     parser.add_argument('--noise-seed', type=int, default=0, help='ノイズ乱数シード')
+    parser.add_argument('--adc-bits', type=int, default=16,
+                        help='ADC 出力ビット深度（ADU の整数量子化と飽和 2^bits−1 に使う）')
+    parser.add_argument('--saturation-adu', type=float, default=None,
+                        help='ADC 側の飽和 [ADU]（未指定時 2^adc_bits−1。QHY294 bin1 なら実測 62000）')
+    parser.add_argument('--quant-step-adu', type=int, default=1,
+                        help='量子化の刻み幅 [ADU]（既定1）')
+    parser.add_argument('--no-adc-quantize', dest='adc_quantize', action='store_false',
+                        default=True, help='ADU の整数丸めを行わない（旧挙動との比較用）')
+
+    # 実機ゲイン表（sensor_camera.py）とゲイン × 露光の掃引
+    parser.add_argument('--camera-table', type=str, default=None,
+                        help='カメラのゲイン表 JSON（presets/cameras/*.json）。設定値 → e⁻/ADU・'
+                             '読み出しノイズ・フルウェル・ADC 飽和を引く')
+    parser.add_argument('--camera-gain', type=float, default=None,
+                        help='カメラのゲイン設定値（--camera-table の単位）。gain/read-noise/'
+                             'full-well/saturation を表から上書きする')
+    parser.add_argument('--gain-sweep', type=str, default=None,
+                        help='ゲイン掃引: カンマ区切りの設定値、または table（表の全点）。'
+                             '表が無ければ e⁻/ADU の直指定（読み出しノイズ固定）。'
+                             '各フレームの物体像から peak ADU・飽和・SNR を評価し '
+                             'gain_sweep.csv と推奨を出す（要 --sensor-noise）')
+    parser.add_argument('--exposure-sweep', type=str, default=None,
+                        help='露光掃引 [s]（カンマ区切り）．恒星時追尾または大気揺らぎの使用時は露光ごとに再描画')
+    parser.add_argument('--plan-brightest-mag', type=float, default=None,
+                        help='観測計画用の想定最大光度 [mag、減光込み]。姿勢位相が不明でグリントを'
+                             '再現できない分、各フレームをこの明るさまで持ち上げて飽和・余裕を評価する'
+                             '（SNR はシミュレーション値のまま。過去の実測最大などを指定）')
+    parser.add_argument('--plan-headroom', type=float, default=1.0,
+                        help='推奨に要求する飽和余裕（フルウェル ÷ ピーク電子数）の下限。'
+                             '計画では 2 程度を推奨（1 = 非飽和なら可）')
 
     # 地球（PV 計測の地球照の光源。--earthshine で観測像にも入れる）
     parser.add_argument('--earth-uniform-albedo', type=float, default=0.3,
@@ -495,6 +525,8 @@ def build_groundobs_parser() -> argparse.ArgumentParser:
                              'この既定で成立する）')
     add_earth_albedo_arguments(parser)
     add_pv_arguments(parser, ('target',), 'target')
+    # 省略時は望遠鏡の測光と同じ太陽定数を用いる．
+    parser.set_defaults(pv_sun_irradiance_wm2=None)
 
     # 出力
     parser.add_argument('--output-dir', type=str, default=None,

@@ -92,6 +92,8 @@ from scene_common import (  # noqa: E402
     SCALAR,
     create_axes,
     create_satellite,
+    frame_interval_s,
+    unit_quaternion,
     inertia_matrices,
     load_model_with_parts,
     propagate_attitude,
@@ -205,25 +207,35 @@ def load_csv_relative_state(path: str) -> List[Tuple[float, np.ndarray, np.ndarr
     生成元の例: matlabSample/mainHCW.m → input/rel_state_hcw.csv
     パース規則:
       - `#` から始まる行はコメントとしてスキップ
-      - 1 行目のヘッダは float 化に失敗するので自動スキップ
-      - 8 列未満の行はスキップ
+      - ヘッダがあれば列名で読み，なければ上記の順序とする
+      - 不正な行，時刻の重複はエラー
       - クォータニオンノルムが 0 なら例外
       - 時刻順にソートして返す
     時間範囲外の問い合わせは interp_csv_state() で端点クランプ＋ 1 度警告。
     """
     states: List[Tuple[float, np.ndarray, np.ndarray]] = []
-    with open(path) as handle:
+    keys = ['time_s', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']
+    indices = list(range(8))
+    with open(path, newline='', encoding='utf-8-sig') as handle:
         reader = _csv.reader(handle)
+        first = True
         for row in reader:
-            if not row or row[0].strip().startswith('#'):
+            if not row or not any(s.strip() for s in row) or row[0].strip().startswith('#'):
                 continue
+            if first:
+                first = False
+                header = [s.strip() for s in row]
+                if 'time_s' in header:
+                    if any(header.count(k) != 1 for k in keys):
+                        raise ValueError(f'{path}: expected {", ".join(keys)}')
+                    indices = [header.index(k) for k in keys]
+                    continue
             try:
-                vals = [float(v) for v in row[:8]]
-            except ValueError:
-                # ヘッダ行などは飛ばす
-                continue
-            if len(vals) < 8:
-                continue
+                vals = [float(row[i]) for i in indices]
+            except (ValueError, IndexError):
+                raise ValueError(f'{path}:{reader.line_num}: expected {", ".join(keys)}') from None
+            if not np.isfinite(vals).all():
+                raise ValueError(f'{path}:{reader.line_num}: non-finite relative state')
             t = vals[0]
             pos = np.array(vals[1:4])
             q = np.array(vals[4:8])
@@ -235,6 +247,8 @@ def load_csv_relative_state(path: str) -> List[Tuple[float, np.ndarray, np.ndarr
     if not states:
         raise ValueError(f"有効な行が見つかりませんでした: {path}")
     states.sort(key=lambda s: s[0])
+    if any(a[0] == b[0] for a, b in zip(states, states[1:])):
+        raise ValueError(f'{path}: duplicate time_s')
     return states
 
 
@@ -1079,6 +1093,8 @@ class AbsoluteOrbitContext:
         self._deputy_eph, self._deputy_el = self._make_orbit(
             getattr(args, 'deputy_orbit_csv', None), args.deputy_oe, 'deputy')
         self.deputy_attitude = str(getattr(args, 'deputy_attitude', 'tumble'))
+        if self.deputy_attitude not in ('tumble','lvlh','csv'):
+            raise ValueError('deputy_attitude must be tumble, lvlh or csv')
         if self.deputy_attitude == 'csv' and self._deputy_eph is None:
             raise ValueError('--deputy-attitude csv には --deputy-orbit-csv が必要です')
 
@@ -1591,9 +1607,14 @@ def _run(args: argparse.Namespace) -> None:
       - 永続シーン（既定 ON、--no-persistent-scene で無効化）: mi.load_dict を
         毎フレームやり直さず、差分パラメータ更新のみでレンダ（PersistentScene）
     """
+    dt = frame_interval_s(args.frames, args.fps, args.duration_sec)
+    if args.mode not in ('static','csv','tumble','absolute'):
+        raise ValueError('mode must be static, csv, tumble or absolute')
     frame_start = int(getattr(args, 'frame_start', None) or 0)
     frame_end_raw = getattr(args, 'frame_end', None)
-    frame_end = int(frame_end_raw) if frame_end_raw else int(args.frames)
+    frame_end = int(frame_end_raw) if frame_end_raw is not None else int(args.frames)
+    if not 0 <= frame_start < frame_end <= args.frames:
+        raise ValueError('expected 0 <= frame_start < frame_end <= frames')
     is_chunk = getattr(args, 'frame_start', None) is not None
 
     if int(getattr(args, 'jobs', 1) or 1) > 1 and not is_chunk and args.frames > 1:
@@ -1612,8 +1633,7 @@ def _run(args: argparse.Namespace) -> None:
 
     # chief 姿勢（全フレームで固定）
     chief_pos = chief_origin(args.chief_position)
-    chief_q = np.asarray(args.chief_quat, dtype=float)
-    chief_q = chief_q / np.linalg.norm(chief_q)
+    chief_q = unit_quaternion(args.chief_quat, 'chief_quat')
     chief_xform = make_body_transform(chief_pos, chief_q)
 
     # モード別の deputy 状態シーケンス生成
@@ -1628,13 +1648,8 @@ def _run(args: argparse.Namespace) -> None:
         abs_ctx = AbsoluteOrbitContext(args)
 
     rel_pos_init = np.asarray(args.rel_position, dtype=float)
-    rel_q_init = np.asarray(args.rel_quat, dtype=float)
-    rel_q_init = rel_q_init / np.linalg.norm(rel_q_init)
+    rel_q_init = unit_quaternion(args.rel_quat, 'rel_quat')
 
-    if args.duration_sec is not None and args.duration_sec > 0 and args.frames > 0:
-        dt = args.duration_sec / args.frames
-    else:
-        dt = 1.0 / args.fps if args.fps > 0 else 1.0
     start_t = float(args.start_time or 0.0)
 
     # tumble モード用の初期状態

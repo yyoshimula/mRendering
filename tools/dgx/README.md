@@ -4,6 +4,30 @@
 
 ## 方式①: GUI 内マシン選択（推奨）
 
+### 既存のdgxを更新する場合
+
+Macとdgxの実行コードが異なると，プレビューが起動しない場合がある．
+例えば，`live_worker.py: error: unrecognized arguments: --instance-token` は
+dgxのワーカーが古いことを示す．Macのプロジェクトルートで差分を確認し，同期する．
+
+```bash
+DGX_HOST=dgx tools/dgx/sync_to_dgx.sh --runtime --dry-run
+DGX_HOST=dgx tools/dgx/sync_to_dgx.sh --runtime
+```
+
+`--runtime` の対象は実行コード，GUI，プリセット，星図の生成元と依存関係の定義である．
+同名の旧ファイルをdgxの `runs/_runtime_backup_*/` に退避する．
+リモート固有のファイルは削除しない．モデル，観測データ，`internal/`，仮想環境は同期対象外である．
+引数なしの全体同期は `--delete` を使うため，リモート固有のファイルがある場合は対象に注意する．
+依存パッケージを追加した場合は `ssh dgx 'cd mRendering && venv/bin/python -m pip install -r requirements.txt'` で更新する．
+
+MacでGUIサーバーを更新した場合は再起動し，画面を再読み込みする．「実行マシン」でdgxを選び，ライブ表示の下に
+`dgx · GPU (CUDA)` が出ることを確認する．すでにワーカーが起動しているときは
+「表示品質」から「ワーカー停止」を選んで再起動する．バッチ実行後は `manifest.json` の
+`host` と `variant` に実行先と実際のMitsubaバリアントを記録する．
+
+### 接続方法
+
 GUI は Mac で普通に起動し（`python mrender.py gui`）、ヘッダーの
 「実行マシン」セレクタで local / dgx をジョブ・ライブプレビューごとに
 切り替える。リモートマシンはリポジトリルートの `gui_hosts.json` で定義する

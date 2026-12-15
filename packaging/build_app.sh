@@ -22,19 +22,19 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 APP="dist/mRender.app"
-ICON_SRC="${MRENDER_ICON_SRC:-build/app_icon_1024.png}"
+ICON_SRC="${MRENDER_ICON_SRC:-packaging/mRender.png}"
 
 step() { printf '\n=== %s ===\n' "$1"; }
 
-# --- 1. アイコン（build/app_icon_1024.png → .icns） -----------------------
+# --- 1. アイコン（同梱の1024px PNG → .icns） -----------------------
 step "icon"
 mkdir -p build
 if [ ! -f "$ICON_SRC" ]; then
-  echo "icon source $ICON_SRC が無いので生成します（衛星レンダのクロップ）"
-  venv/bin/python packaging/make_icon.py
+  echo "アイコンの元画像が見つかりません: $ICON_SRC" >&2
+  exit 1
 fi
 ICONSET="build/mRender.iconset"
-rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
@@ -43,7 +43,6 @@ iconutil -c icns "$ICONSET" -o build/mRender.icns
 
 # --- 2. バンドル組み立て ----------------------------------------------------
 step "bundle"
-rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/mRender.icns "$APP/Contents/Resources/"
 

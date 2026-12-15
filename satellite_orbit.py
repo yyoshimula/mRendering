@@ -85,21 +85,8 @@ init_variant(mi)
 SUN_RADIUS_KM = 695700.0
 
 
-def is_in_earth_shadow(position_km: np.ndarray, sun_direction: np.ndarray) -> bool:
-    """物体が地球の本影（umbra）に入っているかを判定する。
-
-    yoshimulib の ``shadow()``（Montenbruck & Gill p.81 の円錐影モデル）を使い、
-    太陽視半径と地球視半径の重なりから照射率 ν∈[0,1] を求める。
-    ν = 1 が全照、0 < ν < 1 が半影、ν = 0 が本影。
-
-    Args:
-        position_km: 物体の ECI 位置 [km]。
-        sun_direction: 地心→太陽の単位ベクトル（``resolve_sun_direction`` の戻り値）。
-
-    Returns:
-        本影内なら True。半影・全照は False（LEO の半影通過は数秒で、
-        ライトカーブのサンプル間隔に対して無視できるため）。
-    """
+def solar_illumination(position_km: np.ndarray, sun_direction: np.ndarray) -> float:
+    """衛星から見た太陽の照射率を返す．本影で0，半影で0–1，日照中は1．"""
     # shadow() は太陽「位置」を要求するので、単位方向を 1 au 伸ばして与える。
     sun_position_km = np.asarray(sun_direction, dtype=float) * SUN_DISTANCE_KM
     nu = earth_shadow_function(
@@ -108,7 +95,12 @@ def is_in_earth_shadow(position_km: np.ndarray, sun_direction: np.ndarray) -> bo
         SUN_RADIUS_KM,
         EARTH_RADIUS_KM,
     )
-    return bool(float(np.atleast_1d(nu)[0]) <= 0.0)
+    return float(np.clip(np.atleast_1d(nu)[0], 0., 1.))
+
+
+def is_in_earth_shadow(position_km: np.ndarray, sun_direction: np.ndarray) -> bool:
+    """衛星が地球の本影内にあればTrueを返す．"""
+    return solar_illumination(position_km, sun_direction) == 0.0
 
 
 def prefix_scene_objects(objects: Dict[str, Any], prefix: str) -> Dict[str, Any]:
@@ -527,7 +519,7 @@ _MESH_RADIUS_CACHE: Dict[Tuple[str, float], float] = {}
 
 
 def _mesh_local_radius(path: str) -> float:
-    """OBJ/PLY(ASCII) 頂点の原点からの最大距離（モデルローカル単位）。失敗時は 1.0。"""
+    """OBJ/PLY 頂点の原点からの最大距離（モデルローカル単位）。失敗時は 1.0。"""
     try:
         key = (str(path), Path(path).stat().st_mtime)
     except OSError:
@@ -536,6 +528,13 @@ def _mesh_local_radius(path: str) -> float:
         return _MESH_RADIUS_CACHE[key]
     r_max_sq = 0.0
     try:
+        if Path(path).suffix.lower() == '.ply':
+            # PLYの頂点行はOBJの「v 」で始まらず，バイナリの場合もある．
+            import trimesh
+            mesh = trimesh.load(path, process=False)
+            radius = float(np.linalg.norm(mesh.vertices, axis=1).max())
+            _MESH_RADIUS_CACHE[key] = radius
+            return radius
         with open(path, 'r', errors='ignore') as handle:
             for line in handle:
                 if line.startswith('v '):
@@ -573,16 +572,19 @@ def estimate_bounding_radius(objects: Dict[str, Any], center: np.ndarray) -> flo
 
 def resolve_light_curve_fov(fov: Optional[float], objects: Dict[str, Any],
                             target_scene: np.ndarray, range_scene: float,
-                            margin: float = 1.5) -> float:
+                            margin: float = 1.5, *, aspect: float = 1.0) -> float:
     """ライトカーブ用カメラの画角 [deg]。明示指定があればそれ、None なら物体の
     見かけサイズ（バウンディング半径 × margin）から自動で決めてクリップを防ぐ。"""
     if fov is not None:
+        if not 0 < float(fov) < 180:
+            raise ValueError('light_curve_fov must be between 0 and 180 degrees')
         return float(fov)
     radius = estimate_bounding_radius(objects, target_scene)
     if radius <= 0 or range_scene <= 0:
         return 2.0
-    ratio = min(margin * radius / range_scene, 0.99)
-    return float(np.clip(np.degrees(2.0 * np.arctan(ratio)), 0.02, 120.0))
+    # 短辺に物体が収まる水平画角．横長の画像では縦の視野が狭い．
+    ratio = margin * radius / range_scene * max(1.0, aspect)
+    return float(np.clip(np.degrees(2.0 * np.arctan(ratio)), 1e-9, 179.0))
 
 
 def render_light_curve(
@@ -595,7 +597,7 @@ def render_light_curve(
     observer_lat: float,
     observer_lon: float,
     observer_alt_km: float,
-    fov: float,
+    fov: Optional[float],
     sample_count: int,
 ) -> Path:
     """主物体のみを対象に、地上観測者から見たライトカーブを CSV 出力する。
@@ -606,8 +608,7 @@ def render_light_curve(
                             （= 太陽–物体–観測者 角。0° は観測者側の面が全面
                             照らされる満月相当、180° は逆光の新月相当）
         - in_shadow:       物体が地球の本影に入っていれば 1、そうでなければ 0
-        - flux_total / flux_mean: Mitsuba で物体のみ（地球・環境光を除く）を
-                                   レンダした画像の輝度総和・平均
+        - flux_total / flux_mean: 物体からの受光面照度の総和・画素平均（相対値）
         - rel_mag:         最大輝度を基準とする相対等級 (-2.5 log10(F/Fmax))
 
     flux が 0 になるのは次の 2 通り:
@@ -627,50 +628,48 @@ def render_light_curve(
         # 同じ compute_earth_rotation_deg を使うので地球テクスチャと整合する。
         observer_km = observer_position_eci_km(time_s, config, observer_lat, observer_lon,
                                                observer_alt_km)
-        observer_render = observer_km * SCALE_FACTOR
-        # スラントレンジ（観測者→物体）。
-        range_km = float(np.linalg.norm(state.position_km - observer_km))
-        # 物体から観測者を見る方向（後方散乱の文脈では「観測方向」の逆）。
-        obs_dir = observer_km - state.position_km
-        obs_dir = obs_dir / np.linalg.norm(obs_dir)
-        # 位相角: 太陽方向と観測方向（物体→観測者）の成す角。
-        phase_angle_deg = float(np.degrees(np.arccos(np.clip(np.dot(sun_direction, obs_dir), -1.0, 1.0))))
-
-        # 食（地球の影）判定は視線遮蔽とは独立: 見えていても光っていない場合がある。
-        in_shadow = is_in_earth_shadow(state.position_km, sun_direction)
-
-        if is_earth_occluded(observer_km, state.position_km) or in_shadow:
-            # 地球による遮蔽 → 完全に見えないものとする（diffraction 等は無視）。
-            # 食中 → 太陽光が当たらないので反射光も無い（地球照は無視）。
-            total_flux = 0.0
-            mean_flux = 0.0
+        to_obs = observer_km - state.position_km
+        range_km = float(np.linalg.norm(to_obs))
+        if range_km <= 0:
+            raise ValueError('The observer and the target coincide')
+        obs_dir = to_obs / range_km
+        to_sun = sun_direction * SUN_DISTANCE_KM - state.position_km
+        to_sun /= np.linalg.norm(to_sun)
+        phase_angle_deg = float(np.degrees(np.arccos(np.clip(to_sun @ obs_dir, -1., 1.))))
+        illumination = solar_illumination(state.position_km, sun_direction)
+        in_shadow = illumination == 0
+        occulted = is_earth_occluded(observer_km, state.position_km)
+        frame_fov = None
+        if occulted or in_shadow:
+            total_flux = mean_flux = 0.0
         else:
+            # 地球や背景を含まない測光シーンでは物体を原点に置く．
+            # 微小な機体がECI位置のfloat32丸めで潰れないよう，距離も同じ倍率で拡大する．
+            camera_target = np.zeros(3)
+            factor = 1.0 / primary.scale if 0 < primary.scale < 1e-5 else 1.0
+            scale = primary.scale * factor
             if primary.model_path:
                 objects = load_external_model(
-                    primary.model_path,
-                    state.position_km * SCALE_FACTOR,
-                    state.attitude_matrix,
-                    scale=primary.scale,
-                    material_name=primary.model_material,
-                    keep_materials=primary.model_keep_materials,
-                    prefix='primary',
-                )
+                    primary.model_path, camera_target, state.attitude_matrix,
+                    scale=scale, material_name=primary.model_material,
+                    keep_materials=primary.model_keep_materials, prefix='primary')
             else:
                 objects = create_satellite(
-                    state.position_km * SCALE_FACTOR,
-                    state.attitude_matrix,
-                    scale=primary.scale,
-                    use_advanced_materials=config.lighting.use_advanced_optics,
-                )
-            # 観測者位置にカメラを置き、物体に向けて狭視野で撮像する。
-            camera_position = observer_render
-            camera_target = state.position_km * SCALE_FACTOR
-            camera_up = compute_camera_up(camera_position, camera_target)
-            # 画角: 指定が無ければ物体が視野に収まるよう自動（既定 satellite_scale は
-            # 地球半径単位で数十 km 級になるため、固定 2° では全距離でクリップする）。
+                    camera_target, state.attitude_matrix, scale=scale,
+                    use_advanced_materials=config.lighting.use_advanced_optics)
+            distance = range_km * SCALE_FACTOR * factor
             frame_fov = resolve_light_curve_fov(
-                fov, objects, np.asarray(camera_target, dtype=float),
-                float(np.linalg.norm(np.asarray(camera_target) - np.asarray(camera_position))))
+                fov, objects, camera_target, distance, aspect=config.width / config.height)
+            # groundobsと同様に自動画角では代理距離で放射輝度を求める．
+            # 実際の距離の投影面積は下のcompute_image_fluxで反映する．
+            proxy = distance
+            if fov is None:
+                radius = estimate_bounding_radius(objects, camera_target)
+                if radius > 0:
+                    proxy = min(distance, 1000.0 * radius)
+            render_fov = np.degrees(2 * np.arctan(np.tan(np.radians(frame_fov) / 2) * distance / proxy))
+            camera_position = obs_dir * proxy
+            camera_up = compute_camera_up(camera_position, camera_target)
             if fov_used is None:
                 fov_used = frame_fov
                 print(f"  ライトカーブ画角: {frame_fov:.4f}° ({'指定' if fov is not None else '自動'})")
@@ -680,11 +679,11 @@ def render_light_curve(
                 camera_target=camera_target,
                 camera_up=camera_up,
                 satellite_objects=objects,
-                sun_direction=sun_direction,
+                sun_direction=to_sun,
                 earth_texture=None,
                 width=config.width,
                 height=config.height,
-                fov=frame_fov,
+                fov=float(render_fov),
                 use_advanced_lighting=config.lighting.use_advanced_optics,
                 sun_temperature=config.lighting.sun_temperature,
                 starfield_brightness=0.0,
@@ -692,18 +691,25 @@ def render_light_curve(
                 include_envmap=False,
                 sample_count=sample_count,
             )
+            scene_dict['camera']['fov_axis'] = 'x'
+            scene_dict['camera']['far_clip'] = float(max(1e4, 10 * proxy))
             # 画像テクスチャは (path, mtime) キャッシュ済みの Bitmap 実体へ差し替える
             # （原寸 = max_width 0 なので画は変わらない）。
             scene = mi.load_dict(preload_bitmaps(share_bsdf_textures(scene_dict)))
             image = mi.render(scene)
-            total_flux, mean_flux = compute_image_flux(image)
+            total_flux, mean_flux = compute_image_flux(image, frame_fov)
+            total_flux *= illumination
+            mean_flux *= illumination
 
         records.append({
             'frame': frame,
             'time_s': time_s,
             'range_km': range_km,
             'phase_angle_deg': phase_angle_deg,
-            'in_shadow': 1 if in_shadow else 0,
+            'in_shadow': int(in_shadow),
+            'earth_occluded': int(occulted),
+            'illumination_nu': illumination,
+            'fov_x_deg': frame_fov,
             'flux_total': total_flux,
             'flux_mean': mean_flux,
         })
@@ -721,7 +727,8 @@ def render_light_curve(
     with output_path.open('w', newline='') as handle:
         writer = csv.writer(handle)
         writer.writerow(['frame', 'time_s', 'range_km', 'phase_angle_deg', 'in_shadow',
-                         'flux_total', 'flux_mean', 'rel_mag'])
+                         'flux_total', 'flux_mean', 'rel_mag', 'earth_occluded',
+                         'illumination_nu', 'fov_x_deg'])
         for record in records:
             writer.writerow([
                 record['frame'],
@@ -732,8 +739,12 @@ def render_light_curve(
                 f"{record['flux_total']:.8e}",
                 f"{record['flux_mean']:.8e}",
                 '' if np.isnan(record['rel_mag']) else f"{record['rel_mag']:.6f}",
+                record['earth_occluded'], f"{record['illumination_nu']:.8f}",
+                '' if record['fov_x_deg'] is None else f"{record['fov_x_deg']:.10g}",
             ])
 
+    if not max_flux:
+        print('⚠ 全フレームで受光量が0．earth_occludedとin_shadow，観測地点と時刻を確認．')
     return output_path
 
 

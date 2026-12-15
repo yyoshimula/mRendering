@@ -68,7 +68,7 @@ import argparse
 import csv as _csv
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -91,12 +91,13 @@ from yoshimulib.orbit.transforms import shadow as earth_shadow        # noqa: E4
 
 from orbit_mechanics import (                                         # noqa: E402
     EARTH_RADIUS_KM, EARTH_MU,
-    OrbitalElements, CsvEphemeris, oe2rv,
+    OrbitalElements, CsvEphemeris,
     compute_orbital_position, compute_attitude_matrix,
 )
 from scene_common import (                                            # noqa: E402
-    SCALAR, inertia_matrices, load_model_with_parts, propagate_trajectory,
+    SCALAR, frame_interval_s, inertia_matrices, load_model_with_parts, propagate_attitude,
 )
+from sensor_camera import CameraSettings, adc_limits, configure_camera
 from config_loader import load_flat_yaml_config as load_yaml_config   # noqa: E402
 from verb_parsers import build_groundobs_parser as build_parser       # noqa: E402
 
@@ -235,13 +236,13 @@ def apparent_elevation(el_deg: float) -> float:
 # ---------------------------------------------------------------------------
 # 恒星カタログ（SatCap satcap/astro/catalog.py 移植、npz は同プロジェクト由来）
 # ---------------------------------------------------------------------------
-_STAR_CATALOGS: Dict[str, Dict[str, np.ndarray]] = {}
+_STAR_CATALOGS: Dict[tuple, Dict[str, np.ndarray]] = {}
 
 
 def load_star_catalog(path: str) -> Optional[Dict[str, np.ndarray]]:
     """npz カタログ（ra_deg/dec_deg/pm_ra_cosdec/pm_dec/mag）をロードして
     単位ベクトル込みでキャッシュする。見つからなければ None（警告 1 回）。"""
-    key = str(path)
+    key = (str(path), Path(path).stat().st_mtime_ns if Path(path).exists() else None)
     if key in _STAR_CATALOGS:
         return _STAR_CATALOGS[key] or None
     if not Path(path).exists():
@@ -265,6 +266,8 @@ def load_star_catalog(path: str) -> Optional[Dict[str, np.ndarray]]:
         'mag': np.asarray(data['mag'], dtype=np.float64),
     }
     _STAR_CATALOGS[key] = cat
+    if len(_STAR_CATALOGS) > 4:
+        _STAR_CATALOGS.pop(next(iter(_STAR_CATALOGS)))
     return cat
 
 
@@ -280,16 +283,10 @@ def stars_in_field(cat: Dict[str, np.ndarray], boresight: np.ndarray,
     """
     mask = cat['mag'] <= mag_limit
     unit = cat['unit'][mask]
-    # コーン粗選別（固有運動マージンは高々数 arcsec なので radius に 10" 足す）
-    sel = unit @ boresight > math.cos(radius_rad + 10.0 * ARCSEC_TO_RAD)
-    if not np.any(sel):
-        return np.zeros((0, 3)), np.zeros(0)
-    unit = unit[sel]
-    ra = cat['ra'][mask][sel]
-    dec = cat['dec'][mask][sel]
-    pm_a = cat['pm_ra_cosdec'][mask][sel]
-    pm_d = cat['pm_dec'][mask][sel]
-    mag = cat['mag'][mask][sel]
+    ra = cat['ra'][mask]
+    dec = cat['dec'][mask]
+    pm_a = cat['pm_ra_cosdec'][mask]
+    pm_d = cat['pm_dec'][mask]
 
     years = (jd - 2451545.0) / 365.25 + 2000.0 - STAR_CATALOG_EPOCH_JYEAR
     e_alpha = np.column_stack([-np.sin(ra), np.cos(ra), np.zeros_like(ra)])
@@ -301,8 +298,11 @@ def stars_in_field(cat: Dict[str, np.ndarray], boresight: np.ndarray,
     moved /= np.linalg.norm(moved, axis=1, keepdims=True)
     # ICRS(≈J2000) → 平均分点 of date（観測者の GMST 回転と同じ系へ）。
     # 歳差は 50.3″/yr なので 2026 年で 22′、狭視野では省略できない。
-    moved = moved @ precession_j2000_to_date(jd).T
-    return moved, mag
+    # 固有運動を適用してからJ2000系で選別する．観測日の視線をそのまま
+    # カタログと比較すると，狭い視野では歳差だけで対象星が全て落ちる．
+    rotation = precession_j2000_to_date(jd)
+    sel = moved @ (rotation.T @ boresight) >= math.cos(min(radius_rad, math.pi))
+    return moved[sel] @ rotation.T, cat['mag'][mask][sel]
 
 
 # ---------------------------------------------------------------------------
@@ -524,7 +524,7 @@ def accumulate_on_sensor_grid(e_img: np.ndarray, theta_span: float,
 
 
 def deposit_flux_segment(acc: np.ndarray, p0: Tuple[float, float],
-                         p1: Tuple[float, float], flux_rgb: np.ndarray) -> None:
+                         p1: Tuple[float, float], flux_rgb: np.ndarray) -> bool:
     """点源の flux を (row,col) p0→p1 の線分に沿って積む（恒星トレイル用）。
 
     露光中に光源が画像上を動いた分だけ flux が引き伸ばされる。線分を視野
@@ -535,11 +535,12 @@ def deposit_flux_segment(acc: np.ndarray, p0: Tuple[float, float],
     r0, c0 = p0
     r1, c1 = p1
     length = math.hypot(r1 - r0, c1 - c0)
-    if length < 0.5:
+    if length < 1e-12:
         ir, ic = int(math.floor(r0)), int(math.floor(c0))
         if 0 <= ir < n and 0 <= ic < n:
             acc[ir, ic] += flux_rgb
-        return
+            return True
+        return False
 
     # Liang–Barsky で [0, n) 矩形へクリップ
     t_min, t_max = 0.0, 1.0
@@ -547,25 +548,26 @@ def deposit_flux_segment(acc: np.ndarray, p0: Tuple[float, float],
     for p, q in ((-dr, r0), (dr, n - 1e-9 - r0), (-dc, c0), (dc, n - 1e-9 - c0)):
         if abs(p) < 1e-12:
             if q < 0:
-                return  # 線分全体が視野外
+                return False  # 線分全体が視野外
             continue
         t = q / p
         if p < 0:
             t_min = max(t_min, t)
         else:
             t_max = min(t_max, t)
-        if t_min > t_max:
-            return
+        if t_min >= t_max:
+            return False
     fraction = t_max - t_min
     clipped_len = length * fraction
     k = int(np.clip(math.ceil(clipped_len) + 1, 2, TRAIL_MAX_STEPS))
-    ts = np.linspace(t_min, t_max, k)
+    ts = t_min + (np.arange(k) + 0.5) * (fraction / k)
     rows = np.floor(r0 + ts * dr).astype(int)
     cols = np.floor(c0 + ts * dc).astype(int)
     ok = (rows >= 0) & (rows < n) & (cols >= 0) & (cols < n)
     if not np.any(ok):
-        return
+        return False
     np.add.at(acc, (rows[ok], cols[ok]), flux_rgb * (fraction / k))
+    return True
 
 
 def shift_add(dst: np.ndarray, src: np.ndarray, dy: int, dx: int,
@@ -730,21 +732,34 @@ def photons_per_wm2(s0_wm2: float) -> float:
     return V_BAND_PHOTON_FLUX_M0 * 10.0 ** (-0.4 * SUN_APPARENT_MAG) / float(s0_wm2)
 
 
+def electron_scale(args: argparse.Namespace, exposure_s: Optional[float] = None) -> float:
+    """ピクセル照度 [W/m²] → 光電子数 [e⁻] の係数（口径・τ・QE・露光・V バンド光子換算）。"""
+    area = math.pi * (float(args.aperture_m) / 2.0) ** 2
+    t_exp = float(args.exposure_s if exposure_s is None else exposure_s)
+    return (area * float(args.throughput) * t_exp
+            * float(args.quantum_efficiency)
+            * photons_per_wm2(float(args.sun_irradiance_wm2)))
+
+
+def adc_saturation_adu(args: argparse.Namespace) -> float:
+    """ADC側の飽和値 [ADU]．ビット深度で表せる上限を超えない．"""
+    return adc_limits(getattr(args, 'adc_bits', 16), getattr(args, 'saturation_adu', None),
+                      getattr(args, 'quant_step_adu', 1))[1]
+
+
 def sensor_electrons(e_px_lum: np.ndarray, args: argparse.Namespace,
                      rng: np.random.Generator) -> np.ndarray:
-    """ピクセル照度 [W/m²] → ADU 画像（ショット + 読み出しノイズ、飽和クリップ）。
+    """ピクセル照度 [W/m²] → ADU 画像（ショット + 読み出しノイズ、飽和クリップ、ADC 量子化）。
 
     光電子数: N_e = F_ph(V=0)·10^(−0.4 m_V)·A·τ·t_exp·QE、
               m_V = m_sun − 2.5 log10(E/S0) ⇔ N_e = E·(F_ph(V=0)·10^(0.4|m_sun|)/S0)·A·τ·t·QE
               （E を hc/λ で割る全波長換算は V バンドより ≈8.6 倍過大なので使わない）
     ショットノイズ: Poisson(N_e)（λ が大きい画素はガウス近似）
-    読み出し: N(0, read_noise_e)、その後フルウェルでクリップし gain で ADU 化。
+    画素のフルウェルでクリップした後に読み出しノイズを加え，gainでADUに換算する．
+    ADC: 整数に丸め（量子化）、`saturation_adu`（既定 2^adc_bits − 1）でクリップ。
+         ゲインはここで初めて像に効く（読み出しノイズの ADU 幅と飽和 ADU）。
     """
-    area = math.pi * (float(args.aperture_m) / 2.0) ** 2
-    scale = (area * float(args.throughput) * float(args.exposure_s)
-             * float(args.quantum_efficiency)
-             * photons_per_wm2(float(args.sun_irradiance_wm2)))
-    electrons = np.clip(e_px_lum, 0.0, None) * scale
+    electrons = np.clip(e_px_lum, 0.0, None) * electron_scale(args)
 
     # ショットノイズ（λ > 1e6 はガウス近似。np.random.poisson の λ 上限対策）
     small = electrons < 1e6
@@ -757,7 +772,10 @@ def sensor_electrons(e_px_lum: np.ndarray, args: argparse.Namespace,
     noisy = np.clip(noisy, 0.0, float(args.full_well_e))
     noisy = noisy + rng.normal(0.0, float(args.read_noise_e), size=noisy.shape)
     adu = np.clip(noisy, 0.0, None) / float(args.gain_e_per_adu)
-    return adu
+    if getattr(args, 'adc_quantize', True):
+        step = getattr(args, 'quant_step_adu', 1)
+        adu = np.floor(adu / step + 0.5) * step
+    return np.minimum(adu, adc_saturation_adu(args))
 
 
 def sky_irradiance_per_px(args: argparse.Namespace) -> float:
@@ -851,7 +869,8 @@ def read_tle_file(path: str, name_filter: Optional[str] = None
     3 行形式（名前行あり）と 2 行形式の両方に対応。name_filter 指定時は
     名前行に部分一致する最初のエントリを返す。
     """
-    lines = [ln.rstrip() for ln in open(path) if ln.strip()]
+    with open(path, encoding='utf-8-sig') as handle:
+        lines = [ln.rstrip() for ln in handle if ln.strip() and not ln.lstrip().startswith('#')]
     entries: List[Tuple[str, str, str]] = []
     i = 0
     while i < len(lines):
@@ -882,7 +901,7 @@ def build_orbit(args: argparse.Namespace, jd0: float):
     if args.orbit_csv:
         eph = CsvEphemeris(str(args.orbit_csv))
         return eph, eph
-    a = float(args.semi_major_axis_km) if args.semi_major_axis_km \
+    a = float(args.semi_major_axis_km) if args.semi_major_axis_km is not None \
         else EARTH_RADIUS_KM + float(args.altitude_km)
     elements = OrbitalElements(
         semi_major_axis=a,
@@ -896,41 +915,42 @@ def build_orbit(args: argparse.Namespace, jd0: float):
 
 
 def align_overhead(elements: OrbitalElements, site_dir_eci: np.ndarray,
-                   t_start: float) -> OrbitalElements:
-    """t=t_start で物体が観測地天頂に最も近づくよう Ω(RAAN) と M₀ を選び直す。
+                   t_start: float, *, site_eci_km: Optional[np.ndarray] = None) -> OrbitalElements:
+    """開始時に仰角を最大化するΩとM₀を求める．site_dir_eciは測地天頂方向．
 
-    M₀ だけの調整では軌道面が観測地の上を通らない場合に天頂へ届かない
-    （面外角がそのまま残る）ため、軌道面の向き Ω も一緒に振る。
-    i ≥ |観測地の地心緯度| なら天頂をほぼ通る面が必ず存在する。
-    (Ω, M) の 2 次元グリッドを oe2rv の 1 回のベクトル呼び出しで評価し、
-    site 方向との内積が最大の組を採る（グリッド 0.5° 刻み ≒ 仰角誤差 <1°、
-    デモ用途には十分）。a / e / i / ω は変更しない。
+    緯度が軌道の到達範囲外でも同じ経度の軌道上で最も高い点を選ぶ．
+    site_eci_kmを省略した従来の呼び出しでは地心方向の一致を最大化する．
     """
-    n_mean = math.sqrt(EARTH_MU / elements.semi_major_axis ** 3)
-    raan_cand = np.linspace(0.0, 2.0 * math.pi, 360, endpoint=False)
-    m_cand = np.linspace(0.0, 2.0 * math.pi, 720, endpoint=False)
-    raan_grid, m_grid = np.meshgrid(raan_cand, m_cand, indexing='ij')
-    raan_flat = raan_grid.ravel()
-    m_flat = m_grid.ravel()
-    oe = np.column_stack([
-        np.full_like(m_flat, elements.semi_major_axis),
-        np.full_like(m_flat, elements.eccentricity),
-        np.full_like(m_flat, elements.inclination),
-        raan_flat,
-        np.full_like(m_flat, elements.arg_periapsis),
-        m_flat + n_mean * t_start,
-    ])
-    r, _ = oe2rv(oe, flag=0, mu=EARTH_MU)
-    r_unit = r / np.linalg.norm(r, axis=1, keepdims=True)
-    best = int(np.argmax(r_unit @ site_dir_eci))
-    return OrbitalElements(
-        semi_major_axis=elements.semi_major_axis,
-        eccentricity=elements.eccentricity,
-        inclination=elements.inclination,
-        raan=float(raan_flat[best]),
-        arg_periapsis=elements.arg_periapsis,
-        mean_anomaly_0=float(m_flat[best]),
-    )
+    from scipy.optimize import minimize_scalar
+    from yoshimulib.orbit.kepler import mean_anomaly
+
+    a, e, inc = elements.semi_major_axis, elements.eccentricity, elements.inclination
+    argp = elements.arg_periapsis
+    up = np.asarray(site_dir_eci, dtype=float)
+    up = up / np.linalg.norm(up)
+    site = np.zeros(3) if site_eci_km is None else np.asarray(site_eci_km, dtype=float)
+    lon = math.atan2(up[1], up[0])
+    radial = np.array([math.cos(lon), math.sin(lon), 0.])
+    # Ωを調整して衛星と観測地の経度を合わせる．残る自由度は緯度引数uのみ．
+    def zenith_distance(u):
+        radius = a * (1 - e**2) / (1 + e * np.cos(u - argp))
+        sin_lat = math.sin(inc) * np.sin(u)
+        dr = radius * np.sqrt(np.maximum(0., 1 - sin_lat**2)) - site @ radial
+        dz = radius * sin_lat - site[2]
+        horizontal = dz * (up @ radial) - dr * up[2]
+        vertical = dr * (up @ radial) + dz * up[2]
+        return np.arctan2(np.abs(horizontal), vertical)
+
+    step = math.pi / 360
+    candidates = np.arange(720) * step
+    seed = candidates[np.argmin(zenith_distance(candidates))]
+    # 原点付近で微調整し，グリッド間隔によるLEOの数度の仰角誤差を取り除く．
+    delta = minimize_scalar(lambda d: zenith_distance(seed + d), bounds=(-step, step),
+                            method='bounded', options={'xatol': 1e-12}).x
+    u = seed + delta
+    raan = lon - math.atan2(math.cos(inc) * math.sin(u), math.cos(u))
+    m0 = float(mean_anomaly(e, u - argp)) - math.sqrt(EARTH_MU / a**3) * t_start
+    return replace(elements, raan=raan % math.tau, mean_anomaly_0=m0 % math.tau)
 
 
 # ---------------------------------------------------------------------------
@@ -955,7 +975,9 @@ class ObservationContext:
     tracking_mode: str
     refraction: bool
     exposure_s: float
-    tumble_traj: Optional[List[np.ndarray]] = None
+    camera: CameraSettings
+    epoch_utc: str
+    tumble_traj: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None
     star_catalog: Optional[Dict[str, np.ndarray]] = None
     star_mag_limit: float = 9.0
     min_el: float = 0.0
@@ -989,37 +1011,61 @@ class FrameResult(NamedTuple):
     row: Dict[str, Any]      # observation.csv の 1 行
     time_s: float
     visible: bool
+    # 物体のみ（恒星・空なし）のセンサ面照度 [W/m²/px]（輝度、減光・PSF 適用後）。
+    # ゲイン掃引（--gain-sweep / --exposure-sweep）のときだけ入る
+    signal_px: Optional[np.ndarray] = None
+    mag_obs: Optional[float] = None
 
 
-_EPOCH_DEFAULT: Optional[str] = None
-
-
-def _epoch_default() -> str:
-    """argparse の epoch_utc 既定値（TLE エポック自動採用の判定に使う）。"""
-    global _EPOCH_DEFAULT
-    if _EPOCH_DEFAULT is None:
-        _EPOCH_DEFAULT = build_parser().get_default('epoch_utc')
-    return _EPOCH_DEFAULT
+DEFAULT_EPOCH_UTC = '2026-01-01T00:00:00'
 
 
 def build_context(args: argparse.Namespace) -> ObservationContext:
-    """フレーム間で不変な前計算をまとめる。live_worker もこれを共用する。"""
-    jd0 = parse_epoch_jd(str(args.epoch_utc))
+    """本番とライブで共通の観測条件を解決する．"""
+    camera = configure_camera(args)
+    epoch = str(args.epoch_utc or DEFAULT_EPOCH_UTC)
+    jd0 = parse_epoch_jd(epoch)
+    for key in ('samples', 'sensor_px', 'supersample', 'max_depth'):
+        value = float(getattr(args, key))
+        if not value.is_integer() or value < 1:
+            raise ValueError(f'{key} must be a positive integer')
+    for key in ('pixel_scale_arcsec', 'sun_irradiance_wm2', 'aperture_m',
+                'model_scale' if args.model_path else 'sphere_radius_m'):
+        value = float(getattr(args, key))
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f'{key} must be finite and positive')
+    for key in ('throughput', 'quantum_efficiency', 'sphere_albedo'):
+        if not 0 <= float(getattr(args, key)) <= 1:
+            raise ValueError(f'{key} must be in [0, 1]')
+    if not -90 <= float(args.site_lat) <= 90:
+        raise ValueError('site_lat must be in [-90, 90]')
+    if not -90 <= float(args.min_elevation_deg) <= 90:
+        raise ValueError('min_elevation_deg must be in [-90, 90]')
+    if args.turbulence and (args.seeing_arcsec <= 0 or args.turbulence_tau0_ms <= 0
+                            or args.turbulence_max_screens < 1 or args.turbulence_outer_scale_m <= 0):
+        raise ValueError('Turbulence requires positive seeing, coherence time, screen count and outer scale')
+    if not 0 < args.stretch_percentile <= 100:
+        raise ValueError('stretch_percentile must be in (0, 100]')
+    if args.seeing_arcsec < 0 or args.noise_seed < 0:
+        raise ValueError('seeing_arcsec and noise_seed must be nonnegative')
+    if args.pv_sun_irradiance_wm2 is not None and not args.pv_sun_irradiance_wm2 > 0:
+        raise ValueError('pv_sun_irradiance_wm2 must be positive')
+    if args.tracking_mode not in ('target', 'sidereal'):
+        raise ValueError('tracking_mode must be target or sidereal')
     site_lat = float(args.site_lat)
     site_lon = float(args.site_lon)
     r_site_ecef = site_ecef_km(site_lat, site_lon, float(args.site_alt_m))
     enu = enu_matrix(site_lat, site_lon)
 
-    if args.duration_sec is not None and args.duration_sec > 0 and args.frames > 0:
-        dt = float(args.duration_sec) / args.frames
-    else:
-        dt = 1.0 / args.fps if args.fps > 0 else 1.0
+    dt = frame_interval_s(args.frames, args.fps, args.duration_sec)
     t_start = float(args.start_time or 0.0)
 
     orbit, eph = build_orbit(args, jd0)
 
     # TLE 指定時、エポック未指定（argparse 既定のまま）なら TLE エポックを使う
-    if isinstance(orbit, _TleOrbit) and str(args.epoch_utc) == _epoch_default():
+    if isinstance(orbit, _TleOrbit) and not args.epoch_utc:
+        from sgp4.conveniences import sat_epoch_datetime
+        epoch = sat_epoch_datetime(orbit.sat).isoformat()
         jd0 = orbit.tle_epoch_jd
         orbit.jd0 = jd0
         print(f"  TLE エポックを t=0 に採用: JD {jd0:.5f}")
@@ -1027,9 +1073,8 @@ def build_context(args: argparse.Namespace) -> ObservationContext:
     if args.start_overhead:
         if isinstance(orbit, _KeplerOrbit):
             theta0 = float(np.atleast_1d(gmst(jd0 + t_start / 86400.0))[0])
-            site_dir = rot_z(theta0) @ r_site_ecef
-            site_dir = site_dir / np.linalg.norm(site_dir)
-            orbit.elements = align_overhead(orbit.elements, site_dir, t_start)
+            orbit.elements = align_overhead(orbit.elements, rot_z(theta0) @ enu[2], t_start,
+                                            site_eci_km=rot_z(theta0) @ r_site_ecef)
             print(f"  --start-overhead: Ω = {math.degrees(orbit.elements.raan):.2f}°, "
                   f"M₀ = {math.degrees(orbit.elements.mean_anomaly_0):.2f}° に調整")
         else:
@@ -1045,27 +1090,32 @@ def build_context(args: argparse.Namespace) -> ObservationContext:
     sun_rgb_base = rgb * (s0 / max(float(_luminance(rgb)), 1e-12))
 
     if args.model_path:
+        if Path(args.model_path).suffix.lower() != '.obj':
+            raise ValueError('groundobs requires an OBJ model')
         bound_radius_km = obj_bounding_radius(str(args.model_path),
                                               float(args.model_scale))
     else:
         bound_radius_km = float(args.sphere_radius_m) / 1000.0
 
-    # tumble 姿勢はフレーム列を一括前計算する（ライブプレビューの O(1)
-    # スクラブと、バッチの逐次伝播が同一結果になる。propagate_trajectory 参照）
+    if not math.isfinite(bound_radius_km) or bound_radius_km <= 0:
+        raise ValueError('target radius must be positive (check OBJ vertices and model_scale)')
+    # 各露光の開始時の姿勢と角速度を保持し，恒星時追尾では露光中心まで伝播する．
     tumble_traj = None
-    if str(args.attitude_mode) == 'tumble':
-        I_body, I_inv = inertia_matrices(float(args.Ix), float(args.Iy), float(args.Iz))
-        tumble_traj = propagate_trajectory(
-            np.array([0.0, 0.0, 0.0, 1.0]),
-            np.array([float(args.wx), float(args.wy), float(args.wz)]),
-            I_body, I_inv, dt, max(1, int(args.frames)))
+    if str(args.attitude_mode) == 'tumble' and not (eph and eph.has_attitude):
+        matrices = inertia_matrices(float(args.Ix), float(args.Iy), float(args.Iz))
+        q = np.array([0., 0., 0., 1.])
+        w = np.array([args.wx, args.wy, args.wz], dtype=float)
+        tumble_traj = [(q, w)]
+        for _ in range(1, int(args.frames)):
+            q, w = propagate_attitude(q, w, *matrices, dt)
+            tumble_traj.append((q, w))
 
     star_catalog = None
     if getattr(args, 'show_stars', False):
         star_catalog = load_star_catalog(str(args.star_catalog))
 
     return ObservationContext(
-        jd0=jd0, r_site_ecef=r_site_ecef, enu=enu, dt=dt, t_start=t_start,
+        jd0=jd0, epoch_utc=epoch, camera=camera, r_site_ecef=r_site_ecef, enu=enu, dt=dt, t_start=t_start,
         orbit=orbit, eph=eph, sun_rgb_base=sun_rgb_base,
         bound_radius_km=bound_radius_km,
         sensor_px=int(args.sensor_px), supersample=max(1, int(args.supersample)),
@@ -1128,8 +1178,7 @@ def attitude_at(ctx: ObservationContext, args: argparse.Namespace, frame: int,
                 t: float, g: FrameGeometry) -> np.ndarray:
     """フレームの機体→ECI 回転行列。優先度: CSV 姿勢 > tumble 軌跡 > 指向則。
 
-    tumble はフレーム先頭時刻の姿勢を使う（sidereal モードの露光中心との
-    ずれは高々 exposure/2 で、近似として無視する）。
+    tumbleでも観測幾何と同じ時刻tの姿勢を使う．
     """
     if ctx.eph is not None and ctx.eph.has_attitude:
         dcm = ctx.eph.attitude_at(t)
@@ -1139,8 +1188,13 @@ def attitude_at(ctx: ObservationContext, args: argparse.Namespace, frame: int,
         from yoshimulib.attitude.quaternion import q2dcm
         idx = int(np.clip(frame, 0, len(ctx.tumble_traj) - 1))
         # q は inertial→body（scene_common 規約）なので body→ECI は転置
-        return q2dcm(ctx.tumble_traj[idx], scalar=SCALAR).T
-    sun_dir = g.sun_pos / np.linalg.norm(g.sun_pos)
+        q, w = ctx.tumble_traj[idx]
+        delta = t - (ctx.t_start + idx * ctx.dt)
+        if delta:
+            q, _ = propagate_attitude(q, w, *inertia_matrices(args.Ix, args.Iy, args.Iz), delta)
+        return q2dcm(q, scalar=SCALAR).T
+    sun_dir = g.sun_pos - g.r_obj
+    sun_dir /= np.linalg.norm(sun_dir)
     return compute_attitude_matrix(g.r_obj, g.v_obj,
                                    mode=str(args.attitude_mode),
                                    sun_direction=sun_dir)
@@ -1165,17 +1219,17 @@ def _deposit_stars(acc: np.ndarray, ctx: ObservationContext,
     if cat is None:
         return 0
     half_diag = (n_pristine / 2.0) * pristine_rad * math.sqrt(2.0)
-    stars, mags = stars_in_field(cat, basis.forward, half_diag * 1.05,
-                                 ctx.star_mag_limit, g.jd)
-    if len(stars) == 0:
-        return 0
-
+    sweep_rad = 0.0
     basis_end: Optional[CameraBasis] = None
     if ctx.tracking_mode == 'target' and ctx.exposure_s > 0.0:
         # 露光終了時のボアサイト（物体を追い続けた望遠鏡の向き）
         _, los_end = los_at(ctx, t + ctx.exposure_s)
         basis_end = camera_basis(los_end / np.linalg.norm(los_end))
+        sweep_rad = math.acos(float(np.clip(basis.forward @ basis_end.forward, -1., 1.)))
 
+    # 露光中に視野へ入る星も候補に含め，実際に画素に入った星だけを数える．
+    stars, mags = stars_in_field(cat, basis.forward, half_diag + sweep_rad,
+                                 ctx.star_mag_limit, g.jd)
     count = 0
     for s_vec, mag in zip(stars, mags):
         e_star = ctx.s0 * 10.0 ** (-0.4 * (float(mag) - SUN_APPARENT_MAG))
@@ -1189,8 +1243,8 @@ def _deposit_stars(acc: np.ndarray, ctx: ObservationContext,
                 p1 = p0
         else:
             p1 = p0
-        deposit_flux_segment(acc, p0, p1, flux_rgb)
-        count += 1
+        if deposit_flux_segment(acc, p0, p1, flux_rgb):
+            count += 1
     return count
 
 
@@ -1222,14 +1276,21 @@ def _streak_offsets(ctx: ObservationContext, basis: CameraBasis,
     return offsets or [(0, 0)]
 
 
-def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
-                             frame: int, *, samples: Optional[int] = None,
-                             supersample: Optional[int] = None) -> FrameResult:
-    """1 フレーム分の観測像と CSV 行を作る（バッチ / ライブプレビュー共用）。
+class OpticalFrame(NamedTuple):
+    time_s: float
+    sample_time_s: float
+    geometry: FrameGeometry
+    sensor_e: np.ndarray
+    signal_px: Optional[np.ndarray]
+    irradiance: float
+    mag_app: Optional[float]
+    mag_obs: Optional[float]
+    n_stars: int
 
-    samples / supersample はライブプレビュー用の品質オーバーライド
-    （None ならフォーム/CLI の値）。
-    """
+
+def _optical_frame(args: argparse.Namespace, ctx: ObservationContext, frame: int,
+                   samples: Optional[int] = None, supersample: Optional[int] = None) -> OpticalFrame:
+    """検出器ノイズを加える前の光学像．露光掃引でも同じ処理を使用する．"""
     t = ctx.t_start + frame * ctx.dt
     sidereal = ctx.tracking_mode == 'sidereal'
     # sidereal は露光中心でカメラを固定（ストリークが対称に伸びる）
@@ -1243,13 +1304,22 @@ def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
     pristine_rad = pristine_scale * ARCSEC_TO_RAD
 
     visible = g.el_app > ctx.min_el
-    ang_diam_arcsec = 2.0 * math.atan(ctx.bound_radius_km / g.range_km) / ARCSEC_TO_RAD
 
     e_total_lum = 0.0
     mag_app = None
     mag_obs = None
     n_stars = 0
     acc = np.zeros((n_pristine, n_pristine, 3), dtype=np.float64)
+    signal_px = None
+
+    def to_sensor(image):
+        if math.isfinite(g.x_air):
+            image = image * 10.0 ** (-0.4 * ctx.k_ext * g.x_air)
+        if getattr(args, 'turbulence', False):
+            image = apply_turbulence_psf(image, args, pristine_scale, frame)
+        else:
+            image = apply_seeing_psf(image, float(args.seeing_arcsec), pristine_scale)
+        return image.reshape(ctx.sensor_px, ss, ctx.sensor_px, ss, 3).sum(axis=(1, 3))
 
     if visible:
         basis = camera_basis(g.los / np.linalg.norm(g.los))
@@ -1259,7 +1329,7 @@ def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
             m4 = np.eye(4)
             m4[:3, :3] = r_b2i
             body_xform = mi.ScalarTransform4f(m4)
-            sun_dir = g.sun_pos / np.linalg.norm(g.sun_pos)
+            sun_dir = (g.sun_pos - g.r_obj) / np.linalg.norm(g.sun_pos - g.r_obj)
             earth_objs = (earth_backdrop_at(args, g)
                           if getattr(args, 'earthshine', False) else None)
             e_img, n_render, theta_span = render_target_irradiance(
@@ -1284,22 +1354,34 @@ def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
                 streaked = np.zeros_like(obj_acc)
                 for dy, dx in offsets:
                     shift_add(streaked, obj_acc, dy, dx, w)
-                acc += streaked
+                acc = streaked
             else:
-                acc += obj_acc
+                acc = obj_acc
 
-        # 恒星背景は物体が本影中でも見える（望遠鏡は向いている）
-        n_stars = _deposit_stars(acc, ctx, basis, g, t, n_pristine, pristine_rad)
+        # 掃引は物体のみで評価する．恒星がない場合は同じ光学像を再利用する．
+        if ctx.star_catalog is not None:
+            if ctx.camera.gains:
+                signal_px = _luminance(to_sensor(acc))
+            n_stars = _deposit_stars(acc, ctx, basis, g, t, n_pristine, pristine_rad)
 
-        # 大気減光 → シーイング → センサ格子へビニング
-        if math.isfinite(g.x_air):
-            acc *= 10.0 ** (-0.4 * ctx.k_ext * g.x_air)
-        if getattr(args, 'turbulence', False):
-            acc = apply_turbulence_psf(acc, args, pristine_scale, frame)
-        else:
-            acc = apply_seeing_psf(acc, float(args.seeing_arcsec), pristine_scale)
+    sensor_e = to_sensor(acc) if visible else np.zeros((ctx.sensor_px, ctx.sensor_px, 3))
+    if ctx.camera.gains and signal_px is None:
+        signal_px = _luminance(sensor_e)
+    return OpticalFrame(t, t_cam, g, sensor_e, signal_px, e_total_lum, mag_app, mag_obs, n_stars)
 
-    sensor_e = acc.reshape(ctx.sensor_px, ss, ctx.sensor_px, ss, 3).sum(axis=(1, 3))
+
+def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
+                             frame: int, *, samples: Optional[int] = None,
+                             supersample: Optional[int] = None) -> FrameResult:
+    """1 フレーム分の観測像と CSV 行を作る（バッチ / ライブプレビュー共用）。
+
+    samples / supersample はライブプレビュー用の品質オーバーライド
+    （None ならフォーム/CLI の値）。
+    """
+    optical = _optical_frame(args, ctx, frame, samples, supersample)
+    t, t_cam, g, sensor_e, signal_px, e_total_lum, mag_app, mag_obs, n_stars = optical
+    visible = g.el_app > ctx.min_el
+    ang_diam_arcsec = 2.0 * math.atan(ctx.bound_radius_km / g.range_km) / ARCSEC_TO_RAD
 
     # センサ出力（ノイズモデル ON ならモノクロ ADU、OFF ならリニア RGB）
     if args.sensor_noise:
@@ -1333,8 +1415,10 @@ def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
 
     row = {
         'frame': frame,
-        'time_s': f'{t:.3f}',
-        'jd_utc': f'{g.jd:.8f}',
+        'time_s': f'{t:.6f}',
+        'jd_utc': f'{ctx.jd0 + t / 86400.0:.10f}',
+        'sample_time_s': f'{t_cam:.6f}',
+        'sample_jd_utc': f'{g.jd:.10f}',
         'az_deg': f'{g.az:.4f}',
         'el_deg': f'{g.el:.4f}',
         'el_app_deg': f'{g.el_app:.4f}',
@@ -1351,7 +1435,7 @@ def render_observation_frame(args: argparse.Namespace, ctx: ObservationContext,
         'mag_obs': f'{mag_obs:.3f}' if mag_obs is not None else '',
     }
     return FrameResult(png01=png01, linear=linear_out, row=row,
-                       time_s=t, visible=visible)
+                       time_s=t, visible=visible, signal_px=signal_px, mag_obs=mag_obs)
 
 
 # ---------------------------------------------------------------------------
@@ -1374,7 +1458,7 @@ def measure_pv_frame(args: argparse.Namespace, ctx: ObservationContext,
     m4 = np.eye(4)
     m4[:3, :3] = r_b2i
     body_xform = mi.ScalarTransform4f(m4)
-    sun_dir = g.sun_pos / np.linalg.norm(g.sun_pos)
+    sun_dir = (g.sun_pos - g.r_obj) / np.linalg.norm(g.sun_pos - g.r_obj)
 
     scene_dict = {
         'type': 'scene',
@@ -1393,7 +1477,8 @@ def measure_pv_frame(args: argparse.Namespace, ctx: ObservationContext,
     return measure_panels(
         scenes[0], scenes[1], scenes[2], panels,
         sun_dir_scene=sun_dir, sun_rgb_frame=ctx.sun_rgb_base * g.nu,
-        sun_rgb_base=ctx.sun_rgb_base, s0_wm2=ctx.s0, nu=g.nu,
+        sun_rgb_base=ctx.sun_rgb_base, nu=g.nu,
+        s0_wm2=(ctx.s0 if args.pv_sun_irradiance_wm2 is None else float(args.pv_sun_irradiance_wm2)),
         spp=int(args.pv_samples), direct_samples=int(args.pv_direct_samples),
         seed=frame)
 
@@ -1401,12 +1486,19 @@ def measure_pv_frame(args: argparse.Namespace, ctx: ObservationContext,
 # ---------------------------------------------------------------------------
 # メインループ
 # ---------------------------------------------------------------------------
-def _run(args: argparse.Namespace) -> None:
+def _run(args: argparse.Namespace, *, ctx: Optional[ObservationContext] = None) -> dict:
     output_dir = Path(args.output_dir or 'output/groundobs')
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_path = Path(getattr(args, 'csv_path', None) or (output_dir / 'observation.csv'))
 
-    ctx = build_context(args)
+    from sensor_camera import evaluate_frame, summarize, recommend, format_report, write_sweep_csv
+    if ctx is None:
+        ctx = build_context(args)
+    camera_table = ctx.camera.table
+    sweep_gains = ctx.camera.gains
+    sweep_exposures = ctx.camera.exposures
+    plan_mag = float(args.plan_brightest_mag) if args.plan_brightest_mag is not None else None
+    plan_headroom = float(args.plan_headroom)
 
     from pv_irradiance import PvCsvWriter, format_summary, panels_from_args
     pv_panels = panels_from_args(args, hosts=('target',))
@@ -1416,7 +1508,7 @@ def _run(args: argparse.Namespace) -> None:
         pv_writer = PvCsvWriter(pv_csv)
 
     print('地上望遠鏡観測シミュレーション (groundobs)')
-    print(f"  エポック: JD {ctx.jd0:.5f} ({args.epoch_utc})")
+    print(f"  エポック: JD {ctx.jd0:.5f} ({ctx.epoch_utc})")
     print(f"  観測地: lat={ctx.site_lat:.4f}° lon={ctx.site_lon:.4f}° "
           f"alt={float(args.site_alt_m):.0f} m")
     if isinstance(ctx.orbit, _TleOrbit):
@@ -1450,7 +1542,15 @@ def _run(args: argparse.Namespace) -> None:
         print(f"  恒星背景: {args.star_catalog} (mag ≤ {ctx.star_mag_limit})")
     if args.sensor_noise:
         print(f"  センサ: D={args.aperture_m} m, t={args.exposure_s} s, "
-              f"QE={args.quantum_efficiency}, 空 {args.sky_mag_arcsec2} mag/arcsec²")
+              f"QE={args.quantum_efficiency}, 空 {args.sky_mag_arcsec2} mag/arcsec², "
+              f"gain {float(args.gain_e_per_adu):.4g} e⁻/ADU, RN {float(args.read_noise_e):.3g} e⁻, "
+              f"FW {float(args.full_well_e):.4g} e⁻, ADC 飽和 {adc_saturation_adu(args):g} ADU")
+    if camera_table is not None:
+        print('  カメラ表: ' + camera_table.describe().replace('\n', '\n           '))
+    if sweep_gains:
+        print(f"  掃引: gain {[g.setting for g in sweep_gains]} × 露光 {sweep_exposures} s"
+              + (f"、想定最大光度 {plan_mag:g} mag" if plan_mag is not None else '')
+              + ('（恒星時追尾では露光ごとに再描画）' if ctx.tracking_mode == 'sidereal' else ''))
     print(f"  時間軸: dt={ctx.dt:.3f} s × {args.frames} フレーム "
           f"(start={ctx.t_start:.1f} s, 露光 {ctx.exposure_s} s)")
     if getattr(args, 'earthshine', False):
@@ -1464,6 +1564,7 @@ def _run(args: argparse.Namespace) -> None:
     print()
 
     rows: List[Dict[str, Any]] = []
+    sweep_rows = []
     for frame in range(int(args.frames)):
         res = render_observation_frame(args, ctx, frame)
         frame_path = output_dir / f'frame_{frame:04d}.png'
@@ -1472,6 +1573,25 @@ def _run(args: argparse.Namespace) -> None:
             np.save(output_dir / f'frame_{frame:04d}_linear.npy',
                     res.linear.astype(np.float32))
         rows.append(res.row)
+        if sweep_gains and res.signal_px is not None:
+            for t_exp in sweep_exposures:
+                # 恒星時追尾では像の長さ・露光中心が，乱流モデルではPSFが露光で変わる．
+                signal, magnitude = res.signal_px, res.mag_obs
+                if t_exp != ctx.exposure_s and (ctx.tracking_mode == 'sidereal' or args.turbulence):
+                    sweep_args = argparse.Namespace(**{**vars(args), 'exposure_s': t_exp})
+                    alt = _optical_frame(sweep_args, replace(ctx, exposure_s=t_exp, star_catalog=None),
+                                         frame)
+                    signal, magnitude = alt.signal_px, alt.mag_obs
+                k = electron_scale(args, t_exp)
+                bscale = 1.0
+                if plan_mag is not None and magnitude is not None:
+                    bscale = max(1.0, 10.0 ** (-0.4 * (plan_mag - magnitude)))
+                electrons = signal * k
+                for gsel in sweep_gains:
+                    sweep_rows.append(evaluate_frame(
+                        electrons, ctx.e_sky_px * k, gsel, t_exp,
+                        frame=frame, time_s=res.time_s, adc_quantize=args.adc_quantize,
+                        bright_scale=bscale))
 
         r = res.row
         nu = float(r['illumination_nu'])
@@ -1494,10 +1614,12 @@ def _run(args: argparse.Namespace) -> None:
     fieldnames = list(rows[0].keys()) if rows else []
     with open(csv_path, 'w', newline='') as fh:
         fh.write("# groundobs observation log\n")
-        fh.write(f"# epoch_utc={args.epoch_utc} jd0={ctx.jd0:.8f}\n")
+        fh.write(f"# epoch_utc={ctx.epoch_utc} jd0={ctx.jd0:.10f}\n")
         fh.write(f"# site lat={ctx.site_lat} lon={ctx.site_lon} "
                  f"alt_m={args.site_alt_m}\n")
         fh.write(f"# tracking={ctx.tracking_mode} refraction={ctx.refraction}\n")
+        fh.write("# time_s and jd_utc: exposure start. sample_time_s and sample_jd_utc: "
+                 "geometry and photometry (mid-exposure for sidereal tracking).\n")
         fh.write("# el_deg: geometric elevation / el_app_deg: with refraction "
                  "(Saemundsson). airmass and visibility use el_app.\n")
         fh.write(f"# mag_app: above-atmosphere apparent magnitude "
@@ -1509,11 +1631,48 @@ def _run(args: argparse.Namespace) -> None:
 
     n_vis = sum(r['visible'] for r in rows)
     mags = [float(r['mag_obs']) for r in rows if r['mag_obs']]
+    summary = {'samples': len(rows), 'visible': n_vis, 'measured': len(mags)}
     print(f"\n完了: 可視 {n_vis}/{len(rows)} フレーム"
           + (f", 最大光度 mag {min(mags):.2f}" if mags else ''))
     print(f"  ライトカーブ: {csv_path}")
+    if sweep_gains:
+        summaries = summarize(sweep_rows, sweep_gains, sweep_exposures,
+                              frame_interval_s=ctx.dt if args.frames > 1 else None)
+        best = recommend(summaries, plan_headroom)
+        print()
+        print(format_report(summaries, camera_table, best, plan_mag, plan_headroom))
+        sweep_csv = csv_path.parent / 'gain_sweep.csv'
+        header = [
+            'groundobs gain/exposure sweep (noise-free object electrons; see sensor_camera.py)',
+            f'camera_table={camera_table.path if camera_table is not None else ""}',
+            f'aperture_m={args.aperture_m} throughput={args.throughput} '
+            f'qe={args.quantum_efficiency} sky_mag_arcsec2={args.sky_mag_arcsec2} '
+            f'tracking={ctx.tracking_mode} adc_quantize={args.adc_quantize} '
+            f'quant_step_adu={getattr(args, "quant_step_adu", 1)} frame_interval_s={ctx.dt:.12g}'
+            + (f' plan_brightest_mag={plan_mag:g}' if plan_mag is not None else '')
+            + f' plan_headroom={plan_headroom:g}',
+        ]
+        if best is not None:
+            label = 'recommended' if best.ok and best.headroom_min >= plan_headroom else 'conditional'
+            summary['sweep'] = {
+                'recommended': label == 'recommended', 'gain': best.gain.setting,
+                'unit': camera_table.gain_unit if camera_table else 'e⁻/ADU',
+                'exposure_s': best.exposure_s, 'snr_min': best.snr_min,
+                'overlaps': best.overlaps, 'headroom': best.headroom_min,
+                'saturated_frames': best.n_saturated_frames, 'frames': best.n_frames,
+                'source': best.gain.source,
+            }
+            header.append(f'{label}: gain={best.gain.setting:g} '
+                          f'e_per_adu={best.gain.e_per_adu:.5g} exposure_s={best.exposure_s:g} '
+                          f'saturated_frames={best.n_saturated_frames}/{best.n_frames} '
+                          f'snr_min={best.snr_min:.3f} headroom_min={best.headroom_min:.6g} '
+                          f'overlaps={int(best.overlaps)}')
+        write_sweep_csv(sweep_csv, sweep_rows, header)
+        args.gain_sweep_csv = str(sweep_csv)
+        print(f"  掃引 CSV: {sweep_csv}")
     if pv_writer is not None:
         print(f"  PV 計測 CSV: {pv_writer.path}")
+    return summary
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:

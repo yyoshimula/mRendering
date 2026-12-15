@@ -133,6 +133,7 @@ class RunDir:
                    既に `manifest_extra` に積まれた内容と合わせて書き込む。
         """
         finished_at = finished_at or datetime.now()
+        mi = sys.modules.get('mitsuba')
         manifest: Dict[str, Any] = {
             'verb': self.verb,
             'name': self.name,
@@ -144,6 +145,7 @@ class RunDir:
             'args': {k: _serialise(v) for k, v in vars(args).items()},
             'git_rev': _git_revision(Path.cwd()),
             'host': socket.gethostname(),
+            'variant': mi.variant() if mi is not None else None,
             'cwd': str(Path.cwd()),
             'pid': os.getpid(),
         }

@@ -36,7 +36,7 @@ def _print_usage(stream=sys.stderr) -> None:
         "usage: mrender <verb> [verb args]\n"
         "  verbs: " + ', '.join(VERBS) + "\n"
         + tr("  例: python mrender.py render --config presets/iss.yaml\n")
-        + "      python mrender.py lightcurve --config presets/iss.yaml\n"
+        + "      python mrender.py lightcurve --config presets/lightcurve_pass.yaml\n"
         "      python mrender.py preview --config presets/iss.yaml presets/earth_beauty.yaml"
         + tr("  # 後勝ちで差分 YAML を重ねる\n")
         +

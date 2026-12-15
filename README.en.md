@@ -11,7 +11,7 @@ A project that renders artificial satellites with physical accuracy from Kepleri
 ### Core features
 
 - **Physically based orbit computation**: accurate position and velocity from Keplerian orbital elements
-- **Real physical parameters**: Earth radius 6371 km, real orbital altitudes (e.g. ISS: 408 km)
+- **Real physical parameters**: Earth equatorial radius 6378.137 km, real orbital altitudes (e.g. ISS: 408 km)
 - **Attitude control modes**:
   - NADIR pointing (toward the Earth center)
   - Sun tracking (solar panels face the Sun)
@@ -102,6 +102,35 @@ python mrender.py gui                        # opens http://127.0.0.1:8600 autom
 python mrender.py gui --port 8765 --no-browser   # change the port / do not open a browser
 ```
 
+### First run
+
+Open Ground observation to load the bundled GEO example. No additional files are required. Preview a single frame, then start rendering to save ten images and `observation.csv`. The completed job shows the light curve and CSV links.
+
+| Goal | Example | Inputs for a custom run |
+|---|---|---|
+| Orbit rendering | Absolute orbit → ISS | Altitude and inclination or orbit CSV, view |
+| Relative motion | Relative orbit → two spacecraft | Relative state CSV or both orbits, camera host |
+| Rotation | Rotation → Hubble | Principal moments of inertia, angular velocity [rad/s] |
+| Telescope images and apparent magnitudes | Ground observation → GEO | Site, UTC, TLE or orbit CSV, exposure |
+| Relative magnitudes | Ground observation → quick light curve | Site, orbit, time span |
+| Geometry | Model viewer → sample cube | OBJ, PLY, GLB or glTF |
+
+Place CSV and TLE files under `input/` and models under `models/`. Reload the page. Open **Use your own files** to check column names and units. Orbit CSV angles use radians. Form angles use degrees. Relative positions use km. The telescope site height uses m. The quick light curve observer altitude uses km.
+
+Git ignores new files under `input/`, top-level YAML presets and camera JSON files by default, except for the bundled examples. Store private models and observation records under `internal/`. Ignore rules do not protect data added to tracked files.
+
+To compare camera settings, select the QHY294 gain table in Ground observation and click **Sweep all points**. Enter `0.1,0.5,2` in the exposure sweep. The three gain settings and ten frames produce 90 rows in `gain_sweep.csv`. Setting 1678 corresponds to 0.206 e⁻/ADU. Other entries include provisional data. The images use the selected camera setting or the first sweep value.
+
+For consecutive exposures, the recommended pair maximizes the minimum SNR subject to the frame interval, saturation and headroom constraints. Readout time is excluded. A conditional result fails at least one constraint. Sidereal tracking and atmospheric turbulence trigger recomputation for each exposure.
+
+KUPT supplies equipment settings. Apply the overlay after the GEO example.
+
+```bash
+python mrender.py groundobs --config presets/groundobs_geo_point.yaml presets/groundobs_kupt.yaml
+```
+
+In `observation.csv`, `time_s` and `jd_utc` refer to exposure start. The sample columns give the geometry and photometry time. Sidereal tracking uses mid-exposure. Target tracking uses exposure start. In `light_curve.csv`, `flux_total` integrates relative irradiance using projected pixel solid angles. The previous version summed pixel luminances. The pixel average is `flux_mean`. Check `earth_occluded` and `illumination_nu` when a magnitude is missing.
+
 ### Launch as an app (macOS, double-click)
 
 ```bash
@@ -116,12 +145,11 @@ so rebuild the app after moving the repository.
 
 - Log: `runs/_gui_configs/gui_server.log`
 - Stop the server: `lsof -ti:8600 | xargs kill`
-- Regenerate the icon: `venv/bin/python packaging/make_icon.py` (renders the satellite model)
+- The app uses `packaging/mRender.png` at 1024 px. The web UI and browser tab use `gui/mRender.png` at 128 px. Set `MRENDER_ICON_SRC` to override the app icon.
 
 What the GUI offers:
 
-- **Scenario → target → preset → tweak**: choose "Absolute orbit / Relative orbit /
-  Ground observation" at the top, pick the target and its preset loads automatically.
+- **Scenario → target → preset → tweak**: choose "Absolute orbit / Relative orbit / Rotation / Ground observation" at the top, pick the target and its preset loads automatically.
   Switching tabs back and forth restores the values being edited and the open sections.
   In Relative orbit, chief and deputy are selected individually and the chief is fixed at
   the Hill origin [0,0,0] km. With `relative_frame: hill` (default) the relative position is
@@ -134,8 +162,8 @@ What the GUI offers:
   "Model viewer" is a dedicated mode that shows OBJ/PLY/GLB/glTF directly in the browser
   (Three.js is bundled, no CDN needed). It uses neither Mitsuba nor a remote worker: after
   loading, mouse interaction and display switching stay inside the browser.
-  Selecting a model fits it to the view; drag to rotate, wheel to zoom. The axes sit at the
-  model center and keep the original model's axis directions.
+  Selecting a model fits it to the view; drag to rotate, wheel to zoom. The axes follow the
+  origin and orientation defined in the model file.
   Solid, solid + wireframe and wireframe-only modes are available. Materials are a
   real-time approximation and differ from the physically based render.
   With "Use model materials" ON, registered models such as Hubble get the per-part materials
@@ -156,13 +184,13 @@ What the GUI offers:
 - **Start rendering** (jobs write YAML to `runs/_gui_configs/` and run as a subprocess;
   progress, the latest frame, past runs and video links are shown in the GUI)
 - **Show YAML / Save preset**: save the form contents as-is to `presets/*.yaml`
-- **Live preview** (stop with "Live preview OFF" in the right column): a viewport in the
+- **Live preview** (stop with "Stop live preview" in the right column): a viewport in the
   style of Blender's render preview. Form changes re-render immediately (~0.3 s), and the
   image refines to full resolution when idle.
   - Left drag = orbit / wheel = dolly / Shift+drag = pan
     (written back to the camera_origin/target fields)
   - Timeline slider scrubs tumble/csv attitude; Sun azimuth/elevation sliders
-  - The refined image matches the production output pixel for pixel (bit-exact for the render verbs)
+  - Match resolution and samples per pixel under Preview quality when comparing with a batch run.
   - During interaction a simplified rendering (~0.1-0.2 s) is used automatically; normal quality returns on release
 - **Machine selector** ("Machine" at the top right, next to the AI button): run jobs and the
   live preview on local or on a remote GPU (e.g. DGX Spark). Remote machines are defined in
@@ -210,7 +238,7 @@ source venv/bin/activate
 python mrender.py render --config presets/iss.yaml
 
 # quick light curve only, as seen by an observer
-python mrender.py lightcurve --config presets/iss.yaml
+python mrender.py lightcurve --config presets/lightcurve_pass.yaml
 
 # a single frame for material / lighting tuning
 python mrender.py preview --config presets/iss.yaml
@@ -228,7 +256,7 @@ python mrender.py rotation --frames 30 --wx 0.3 --wy 0.1 --wz 1.5
 # two spacecraft in relative placement (no orbit, relative position + attitude)
 python mrender.py relative --config presets/relative_static.yaml
 python mrender.py relative --mode tumble --rel-position 1.5 0 0 --wz 1.0
-python mrender.py relative --mode csv --rel-csv input/rel_state_sample.csv
+python mrender.py relative --mode csv --rel-csv input/rel_state_hcw.csv
 
 # two spacecraft in orbit (CSV-driven) — deputy looks at chief
 python mrender.py onboard --config presets/relative_view.yaml
@@ -272,10 +300,15 @@ generated power [W] can be measured in relative (including absolute mode) and gr
 (`pv_panels:` / `--pv-panel-size` write `pv_irradiance.csv`; example
 `presets/pv_hubble_orbit.yaml`, analytic reference `tools/pv_earthshine_reference.py`.
 groundobs can add Earth's reflected light to the observation image with `--earthshine`.
+With sensor noise on, the ADU image is integer-quantized and clipped at the ADC saturation
+(`--adc-bits` / `--saturation-adu`). A real camera gain setting expands into e⁻/ADU, read noise
+and full well through `--camera-table presets/cameras/<camera>.json --camera-gain <value>`;
+`--gain-sweep table --exposure-sweep 0.1,0.5,2` evaluates peak ADU, saturation and SNR for
+every combination and writes `gain_sweep.csv` with a recommended gain / exposure.
 Besides a uniform-albedo sphere, `--earth-albedo-gibs` maps a two-layer albedo map
 (`earth_albedo_map.py`) built from MODIS cloud fraction and optical thickness (NASA GIBS)
 plus surface albedo. See the PV section of CLAUDE.md for details).
-Sample CSV: `input/rel_state_sample.csv`.
+Sample CSV: `input/rel_state_hcw.csv`.
 
 `relative` has photoreal environment options (Earth background, blackbody Sun color,
 starfield envmap, onboard camera view) and suits OOS proximity imaging (e.g.
@@ -497,7 +530,7 @@ times and status, so any past run can be reproduced exactly.
 
 ### Earth model
 
-- Radius: 6371 km (real Earth radius)
+- Equatorial radius of 6378.137 km (WGS84)
 - Material: diffuse
 - Texture: optional image mapping
 - Optional extra layers:

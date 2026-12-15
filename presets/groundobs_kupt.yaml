@@ -1,11 +1,9 @@
-# KUPT（ペガスス天文観測室、九大 元岡、口径 40 cm）の実機較正済みプリセット
+# KUPT（ペガスス天文観測室、九大 元岡、口径 40 cm）の機材設定
 #
 # 実データ検証（internal/groundobs_validation/ANALYSIS.md、2025-02-18 EKRAN 観測 @KUPT）
-# で実測・確定した機材定数を焼き込んである。GEO 観測のシミュレーションを実観測と
-# 同条件で回すためのベース。軌道・ターゲットは用途に応じて上書きすること。
+# の機材定数と推定値を含む．軌道と観測時刻は指定しない．
 #
-#   python mrender.py groundobs --config presets/groundobs_kupt.yaml \
-#       [差分 YAML や --tle で軌道・ターゲットを指定]
+#   python mrender.py groundobs --config presets/groundobs_geo_point.yaml presets/groundobs_kupt.yaml
 #
 # 機材定数の出典:
 # - 口径 0.40 m: ユーザ確認（2026-08-19）。実効焦点距離 2591 mm → f/6.5
@@ -13,11 +11,10 @@
 #   0.1% 一致確認（QHY294PRO-M 11M MODE = 4.63 µm、bin1。bin2 なら 0.736"/px）
 # - gain_e_per_adu 0.206: photon transfer 実測（Gain=1678, bin1。
 #   薄雲の透過率揺らぎ由来の分散が乗るため下振れの可能性あり）
-# - throughput 0.081 × QE 0.8 → 実効 τ·QE 0.065: 恒星の実測電子レートと
-#   本シミュレータの光子計数規約（太陽定数フルスケール・λ=550nm 単色換算）の
-#   閉合値。V バンド帯域幅・光学系透過・QE 曲線・平均大気減光を全部まとめて
-#   吸収した「このシミュレータ規約での」較正定数である点に注意
-#   （物理的な光学系スループット 0.08 という意味ではない）
+# - 旧設定は全波長の1361 W/m²を550 nmの光子に換算したときの実効値0.081．
+#   現在のVバンド換算では0.081 × 1361 / 158.63145 = 0.69495とし，
+#   同じ等級・減光係数・QEに対する旧設定の電子数を保存する．
+#   実測フレームによる再較正は未実施．実機の光学透過率には対応しない．
 
 site:
   site_lat: 33.5970                  # 九大 元岡キャンパス
@@ -47,12 +44,18 @@ telescope:
 sensor:
   sensor_noise: true
   aperture_m: 0.40                   # KUPT（中心遮蔽は throughput 側で吸収済み）
-  throughput: 0.081                  # ↑ヘッダ注記参照（実効 τ·QE = 0.065 の閉合値）
+  throughput: 0.69495                # Vバンド換算用の実効値（上記参照）
   quantum_efficiency: 0.8
   exposure_s: 2.0                    # 2025-02-18 の EKRAN 設定
   read_noise_e: 2.0                  # QHY294 高ゲイン域の公称値目安（未実測）
   gain_e_per_adu: 0.206              # photon transfer 実測（Gain=1678）
-  full_well_e: 12800                 # 実効: 飽和 62000 ADU × 0.206 e-/ADU
+  full_well_e: 12800                 # ADC側の上限は62000 × 0.206 = 12772 e⁻
+  adc_bits: 16
+  quant_step_adu: 4                  # 14 bitの出力を16 bitに拡大
+  saturation_adu: 62000              # 実測の飽和レベル（16-bit 出力）
+  # 実機ゲイン設定で指定するなら（検出器定数を表から上書き。掃引は gain_sweep: table）:
+  #   camera_table: presets/cameras/qhy294pro_m_11m_bin1.json
+  #   camera_gain: 1678
   sky_mag_arcsec2: 20.0              # 郊外サイト目安（要実測更新）
   noise_seed: 0
 

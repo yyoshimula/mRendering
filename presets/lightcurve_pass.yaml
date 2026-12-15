@@ -1,0 +1,30 @@
+# 日照中の低軌道衛星を地上から観測する例．追加のモデルやCSVは不要．
+# python mrender.py lightcurve --config presets/lightcurve_pass.yaml
+# 2026-08-19 11:00 UTC付近に北緯35°，東経135°を通過する仮想軌道．
+primary:
+  name: leo_pass
+  orbit:
+    altitude: 540.0
+    inclination: 51.6
+    eccentricity: 0.0
+    raan: 234.337711
+    arg_periapsis: 0
+    mean_anomaly: 46.790182
+  attitude_mode: nadir
+  scale: 1.567856e-7  # 1モデル単位を1 mに換算
+animation:
+  epoch_utc: '2026-08-19T11:00:00Z'
+  start_time: -120.0
+  duration_sec: 250.0
+rendering:
+  frames: 25
+  width: 160
+  height: 160
+  samples: 16
+observer:
+  observer_lat: 35
+  observer_lon: 135
+  observer_alt: 0.6
+  light_curve_samples: 32
+lighting:
+  advanced_optics: true

@@ -73,8 +73,8 @@ DICT: Dict[str, str] = {
     # ---- relative ----
     '相対位置・相対姿勢を直接与えて 2 機をレンダリング（軌道力学なし）':
         'Render two spacecraft from a given relative position and attitude (no orbital dynamics)',
-    '\n例:\n  # mrender 経由（推奨、runs/ に自動配置）\n  python mrender.py relative --config presets/relative_static.yaml\n\n  # 静止配置\n  python relative_motion.py --frames 30 --rel-position 1.5 0 0\n\n  # CSV駆動（time_s, x, y, z, qx, qy, qz, qw）\n  python relative_motion.py --mode csv --rel-csv input/rel_state_sample.csv\n\n  # deputy をタンブリング\n  python relative_motion.py --mode tumble --rel-position 1.5 0 0 \\\n      --wx 0.3 --wy 0.1 --wz 1.0\n        ':
-        '\nexamples:\n  # via mrender (recommended; output goes under runs/)\n  python mrender.py relative --config presets/relative_static.yaml\n\n  # static placement\n  python relative_motion.py --frames 30 --rel-position 1.5 0 0\n\n  # CSV-driven (time_s, x, y, z, qx, qy, qz, qw)\n  python relative_motion.py --mode csv --rel-csv input/rel_state_sample.csv\n\n  # tumbling deputy\n  python relative_motion.py --mode tumble --rel-position 1.5 0 0 \\\n      --wx 0.3 --wy 0.1 --wz 1.0\n        ',
+    '\n例:\n  # mrender 経由（推奨、runs/ に自動配置）\n  python mrender.py relative --config presets/relative_static.yaml\n\n  # 静止配置\n  python relative_motion.py --frames 30 --rel-position 1.5 0 0\n\n  # CSV駆動（time_s, x, y, z, qx, qy, qz, qw）\n  python relative_motion.py --mode csv --rel-csv input/rel_state_hcw.csv\n\n  # deputy をタンブリング\n  python relative_motion.py --mode tumble --rel-position 1.5 0 0 \\\n      --wx 0.3 --wy 0.1 --wz 1.0\n        ':
+        '\nexamples:\n  # via mrender (recommended; output goes under runs/)\n  python mrender.py relative --config presets/relative_static.yaml\n\n  # static placement\n  python relative_motion.py --frames 30 --rel-position 1.5 0 0\n\n  # CSV-driven (time_s, x, y, z, qx, qy, qz, qw)\n  python relative_motion.py --mode csv --rel-csv input/rel_state_hcw.csv\n\n  # tumbling deputy\n  python relative_motion.py --mode tumble --rel-position 1.5 0 0 \\\n      --wx 0.3 --wy 0.1 --wz 1.0\n        ',
     '出力ディレクトリ（未指定時は output/relative）': 'output directory (default: output/relative)',
     'シミュレートする総時間 [s]。指定時は dt = duration_sec / frames で frames を均等配分する。未指定時は dt = 1/fps（実時間 1:1）。':
         'total simulated time [s]. When set, frames are spread evenly with dt = duration_sec / frames; otherwise dt = 1/fps (real time 1:1).',
@@ -247,6 +247,25 @@ DICT: Dict[str, str] = {
     'フルウェル容量 [e⁻]': 'full-well capacity [e⁻]',
     '夜空背景輝度 [mag/arcsec²]（暗い空 21-22、市街地 17-19）': 'night-sky background brightness [mag/arcsec²] (dark sky 21-22, urban 17-19)',
     'ノイズ乱数シード': 'noise random seed',
+    'ADC 出力ビット深度（ADU の整数量子化と飽和 2^bits−1 に使う）':
+        'ADC output bit depth (used for integer quantization of ADU and the 2^bits−1 saturation)',
+    'ADC 側の飽和 [ADU]（未指定時 2^adc_bits−1。QHY294 bin1 なら実測 62000）':
+        'ADC-side saturation [ADU] (default 2^adc_bits−1; measured 62000 for QHY294 bin1)',
+    'ADU の整数丸めを行わない（旧挙動との比較用）':
+        'skip integer rounding of ADU (for comparison with the previous behaviour)',
+    'カメラのゲイン表 JSON（presets/cameras/*.json）。設定値 → e⁻/ADU・読み出しノイズ・フルウェル・ADC 飽和を引く':
+        'camera gain table JSON (presets/cameras/*.json). Maps a gain setting to e⁻/ADU, read noise, full well and ADC saturation',
+    'カメラのゲイン設定値（--camera-table の単位）。gain/read-noise/full-well/saturation を表から上書きする':
+        'camera gain setting (in the units of --camera-table). Overrides gain/read-noise/full-well/saturation from the table',
+    'ゲイン掃引: カンマ区切りの設定値、または table（表の全点）。表が無ければ e⁻/ADU の直指定（読み出しノイズ固定）。各フレームの物体像から peak ADU・飽和・SNR を評価し gain_sweep.csv と推奨を出す（要 --sensor-noise）':
+        'gain sweep: comma-separated settings, or table (every point of the table). Without a table the values are e⁻/ADU (read noise fixed). Evaluates peak ADU, saturation and SNR of the object image per frame, writes gain_sweep.csv and prints a recommendation (needs --sensor-noise)',
+    '観測計画用の想定最大光度 [mag、減光込み]。姿勢位相が不明でグリントを再現できない分、各フレームをこの明るさまで持ち上げて飽和・余裕を評価する（SNR はシミュレーション値のまま。過去の実測最大などを指定）':
+        'expected brightest magnitude for observation planning [mag, with extinction]. Since the attitude phase is unknown and glints are not reproduced, every frame is scaled up to this brightness for the saturation / headroom evaluation (SNR keeps the simulated value; e.g. the past observed maximum)',
+    '推奨に要求する飽和余裕（フルウェル ÷ ピーク電子数）の下限。計画では 2 程度を推奨（1 = 非飽和なら可）':
+        'minimum saturation headroom (full well ÷ peak electrons) required for the recommendation. About 2 is advisable for planning (1 = merely unsaturated)',
+    '量子化の刻み幅 [ADU]（既定1）': 'quantization step [ADU] (default 1)',
+    '露光掃引 [s]（カンマ区切り）．恒星時追尾または大気揺らぎの使用時は露光ごとに再描画':
+        'exposure sweep [s] (comma-separated). Recomputes the image for each exposure with sidereal tracking or turbulence.',
     '地球を一様ランバート球（反射率 = この値）にする。雲込み全球平均は 0.29〜0.30（CERES）。--earth-texture 指定時は無視':
         'make Earth a uniform Lambertian sphere with this albedo. Cloud-inclusive global mean is 0.29–0.30 (CERES). Ignored when --earth-texture is set',
     '指定時はテクスチャ地球（可視域クロップ + GMST 姿勢、relative と同じ経路）。BMNG は雲なし・海が暗いので地球照は下限値になる':

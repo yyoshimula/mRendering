@@ -100,7 +100,13 @@ class PvPanel:
 
     def __post_init__(self) -> None:
         self.host = str(self.host)
+        if not 0 <= self.efficiency <= 1:
+            raise ValueError(f'{self.name}: pv_efficiency must be in [0, 1]')
         if self.kind == 'rect':
+            if not np.isfinite(self.size).all() or min(self.size) <= 0:
+                raise ValueError(f'{self.name}: pv_panel_size must be positive [m]')
+            if not np.isfinite([self.center, self.normal, self.up]).all() or np.linalg.norm(self.normal) == 0:
+                raise ValueError(f'{self.name}: finite vectors and a nonzero pv_panel_normal required')
             self.area_m2 = float(self.size[0]) * float(self.size[1])
 
     @property
@@ -133,7 +139,8 @@ def panels_from_args(args: argparse.Namespace,
     """
     panels: List[PvPanel] = []
     host_default = str(getattr(args, 'pv_host', None) or hosts[0])
-    eff_default = float(getattr(args, 'pv_efficiency', 0.30) or 0.30)
+    efficiency = getattr(args, 'pv_efficiency', None)
+    eff_default = 0.30 if efficiency is None else float(efficiency)
 
     raw = getattr(args, 'pv_panels', None)
     items: List[Tuple[str, dict]] = []
@@ -144,6 +151,8 @@ def panels_from_args(args: argparse.Namespace,
             if not isinstance(v, dict):
                 raise ValueError(f'pv_panels[{i}] は辞書で指定してください')
             items.append((str(v.get('name', f'panel{i}')), dict(v)))
+    elif raw is not None:
+        raise ValueError('pv_panels must be a list or mapping')
     for name, spec in items:
         if spec.get('part'):
             panels.append(PvPanel(
@@ -160,7 +169,10 @@ def panels_from_args(args: argparse.Namespace,
             efficiency=float(spec.get('efficiency', eff_default)),
             bsdf=spec.get('bsdf')))
 
-    for part in (getattr(args, 'pv_parts', None) or []):
+    parts = getattr(args, 'pv_parts', None) or []
+    if isinstance(parts, str):
+        parts = [parts]
+    for part in parts:
         panels.append(PvPanel(name=str(part), host=host_default, kind='part',
                               part=str(part), efficiency=eff_default))
 

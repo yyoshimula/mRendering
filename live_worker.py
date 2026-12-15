@@ -397,12 +397,7 @@ def make_args(fields: Optional[Dict[str, Any]]) -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 def compute_dt(args: argparse.Namespace) -> float:
     """dt の決め方は _run() と同一: duration_sec 優先、なければ 1/fps。"""
-    duration = args.duration_sec
-    frames = int(args.frames or 0)
-    if duration is not None and float(duration) > 0 and frames > 0:
-        return float(duration) / frames
-    fps = float(args.fps or 0.0)
-    return 1.0 / fps if fps > 0 else 1.0
+    return SC.frame_interval_s(args.frames, args.fps, args.duration_sec)
 
 
 _CSV_CACHE: Dict[Tuple[str, float], List[Tuple[float, np.ndarray, np.ndarray]]] = {}
@@ -505,8 +500,7 @@ def relative_state_at(args: argparse.Namespace, frame: int) -> Tuple[np.ndarray,
     t = start_t + frame * dt
 
     rel_pos = np.asarray(args.rel_position, dtype=float)
-    rel_q_init = np.asarray(args.rel_quat, dtype=float)
-    rel_q_init = rel_q_init / np.linalg.norm(rel_q_init)
+    rel_q_init = SC.unit_quaternion(args.rel_quat, 'rel_quat')
 
     if args.mode == 'csv':
         if not args.rel_csv:
@@ -551,8 +545,7 @@ def build_scene_dict(args: argparse.Namespace, frame: int,
     deputy_default_bsdf = getattr(args, 'deputy_bsdf', None)
 
     chief_pos = RM.chief_origin(args.chief_position)
-    chief_q = np.asarray(args.chief_quat, dtype=float)
-    chief_q = chief_q / np.linalg.norm(chief_q)
+    chief_q = SC.unit_quaternion(args.chief_quat, 'chief_quat')
     chief_xform = RM.make_body_transform(chief_pos, chief_q)
 
     rel_pos, rel_q, time_s, traj_frames = relative_state_at(args, frame)
@@ -631,6 +624,7 @@ class FrameBuild(NamedTuple):
     # これが載っていると worker は mi.load_dict / mi.render をスキップし、
     # この画像をそのまま PNG 化する（センサ後処理を含む画のため）。
     image01: Optional[np.ndarray] = None
+    observation: Optional[dict] = None
 
 
 def _vec(value: Any, fallback: Sequence[float]) -> List[float]:
@@ -677,8 +671,7 @@ def build_rotation_frame(fields: Dict[str, Any], frame: int,
 
     n_frames = max(1, int(args.frames or 1))
     frame = max(0, min(int(frame), n_frames - 1))
-    fps = float(args.fps or 30.0)
-    dt = 1.0 / fps if fps > 0 else 1.0
+    dt = SC.frame_interval_s(args.frames, args.fps)
 
     # simple_rotation._run() と同じ初期条件（q=[0,0,0,1]、w=(wx,wy,wz)、dt=1/fps）
     traj = attitude_trajectory('rotation', args, np.array([0.0, 0.0, 0.0, 1.0]),
@@ -782,7 +775,7 @@ def build_groundobs_frame(fields: Dict[str, Any], frame: int,
     res = GO.render_observation_frame(args, ctx, frame, samples=samples)
     return FrameBuild({}, n_frames, None, res.time_s, None,
                       {'build': (time.perf_counter() - t0) * 1000.0},
-                      image01=res.png01)
+                      image01=res.png01, observation=res.row)
 
 
 # ---------------------------------------------------------------------------
@@ -813,7 +806,12 @@ def orbit_args(fields: Optional[Dict[str, Any]]) -> argparse.Namespace:
 
 def _fields_key(verb: str, fields: Optional[Dict[str, Any]]) -> str:
     """fields のハッシュ（セットアップキャッシュのキー）。"""
-    blob = json.dumps({'verb': verb, 'fields': fields or {}},
+    flat = flatten_fields(fields)
+    sources = [flat.get(k) for k in ('tle', 'orbit_csv', 'csv_path', 'camera_table',
+                                     'star_catalog', 'model_path')]
+    sources.extend(o.get('csv_path') for o in (flat.get('objects') or []) if isinstance(o, dict))
+    blob = json.dumps({'verb': verb, 'fields': fields or {},
+                       'mtimes': [_mtime_or_zero(p) for p in sources if p]},
                       sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha1(blob.encode('utf-8')).hexdigest()
 
@@ -832,6 +830,8 @@ def orbit_setup(verb: str, fields: Dict[str, Any]):
 
     mods = orbit_mod()
     args = orbit_args(fields)
+    if verb == 'onboard' and args.view_mode in (None, 'inertial'):
+        args.view_mode = 'satellite'
     # validate_model_paths は parser.error() → SystemExit(2) を投げる。
     # ワーカーのレンダースレッドを殺さないよう捕まえて、stderr の文言を
     # そのままエラーメッセージにする。
@@ -1353,6 +1353,7 @@ class LiveWorker:
         # フロントはこれを render 系のオービット操作の初期値シードに使う。
         self.camera: Optional[Dict[str, Any]] = None
         self.time_s: Optional[float] = None
+        self.observation: Optional[dict] = None
         self.verb: Optional[str] = None
 
         self._tmp_dir = tempfile.mkdtemp(prefix='mrender_live_')
@@ -1393,6 +1394,7 @@ class LiveWorker:
             return {
                 'gen_requested': self.gen_requested,
                 'gen_rendered': self.gen_rendered,
+                'variant': mi.variant(),
                 'rendering': self.rendering,
                 'refined': self.png_refined,
                 'simplified': self.png_simplified,
@@ -1404,6 +1406,7 @@ class LiveWorker:
                 'verb': self.verb,
                 'camera': self.camera,
                 'time_s': self.time_s,
+                'observation': self.observation,
             }
 
     def image(self) -> Tuple[Optional[bytes], int, bool, bool]:
@@ -1611,6 +1614,7 @@ class LiveWorker:
                 self.traj_frames = traj_frames
                 self.camera = camera
                 self.time_s = time_s
+                self.observation = None if fast_path else build.observation
                 self.verb = verb
                 self.error = None
                 # プレビュー品質だったら、アイドル時にフル解像度で描き直す

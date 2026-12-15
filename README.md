@@ -11,7 +11,7 @@ Mitsuba 3を使用して、ケプラー軌道要素に基づいた物理的に�
 ### 基本機能
 
 - **物理ベースの軌道計算**: ケプラー軌道要素を使用した正確な軌道位置・速度計算
-- **実際の物理パラメータ**: 地球半径6371km、実際の軌道高度（ISS: 408km など）
+- **実際の物理パラメータ**: 地球赤道半径6378.137 km、実際の軌道高度（ISS: 408km など）
 - **姿勢制御システム**:
   - NADIR指向（地球中心を向く）
   - 太陽追尾（ソーラーパネルを太陽に向ける）
@@ -99,6 +99,35 @@ python mrender.py gui                        # http://127.0.0.1:8600 が自動�
 python mrender.py gui --port 8765 --no-browser   # ポート変更 / ブラウザ自動起動なし
 ```
 
+### 初回の実行
+
+「地上観測」を開くと，同梱のGEO衛星の定点観測を読み込む．追加ファイルは不要である．「1フレームプレビュー」で画像を確認し，「レンダリング開始」で全10フレームの画像と `observation.csv` を保存する．実行後はジョブ欄に光度曲線とCSVへのリンクが表示される．「光度曲線の簡易計算」では「光度曲線を計算」で `light_curve.csv` を保存する．
+
+| 目的 | 例 | 自分のデータを使う場合の設定 |
+|---|---|---|
+| 周回中の衛星の描画 | 絶対軌道 → ISS | 高度・傾斜角または軌道CSV，視点 |
+| 2機の相対運動 | 相対軌道 → 2機の例 | 相対状態CSVまたは2機の軌道，カメラ搭載先 |
+| 回転運動 | 単機回転 → Hubble | 主慣性モーメント，初期角速度 [rad/s] |
+| 望遠鏡像と見かけ等級 | 地上観測 → 定点観測 | 観測地，UTC，TLEまたは軌道CSV，露光時間 |
+| 相対等級 | 地上観測 → 光度曲線の簡易計算 | 観測地，軌道，観測区間 |
+| 形状・座標軸の確認 | モデル確認 → サンプルキューブ | OBJ，PLY，GLBまたはglTF |
+
+入力ファイルをプロジェクトの `input/`，3Dモデルを `models/` に置き，画面を再読み込みする．「自分のファイルを使う」にCSVの列名と単位を示す．相対位置と観測者高度はkm，地上観測の標高と球半径はmである．軌道CSVでは角度をradで指定し，フォームではdegで指定する．相対状態CSVの姿勢は `qx,qy,qz,qw` の順である．
+
+Gitでは，配布例を除く `input/` のファイル，`presets/` 直下のYAML，`presets/cameras/` のJSONを既定で除外する．非公開のモデルや観測記録は `internal/` に置く．追跡済みのファイルに書き込んだ内容には除外設定が適用されない．
+
+ゲインを比較するには，「地上観測」→「ゲイン表」でカメラを選び，「全点を掃引」を押す．露光掃引に `0.1,0.5,2` を入力する．QHY294の同梱表は3点であり，10フレームの実行で `gain_sweep.csv` に90行を記録する．実機の設定値1678は0.206 e⁻/ADUに対応する．他の設定値には暫定値を含む．画像に使うゲインは「ゲイン設定値」で指定する．未指定なら掃引の先頭の値を使う．
+
+連続撮影の推奨は，露光時間がフレーム間隔以下で，測光対象の全フレームで飽和せず，指定した余裕を満たす組から選ぶ．評価量は最小SNRである．読み出し時間は含まない．候補が条件を満たさない場合は「条件未達」と表示する．恒星時追尾または大気揺らぎを指定すると，露光ごとに像を再計算する．
+
+KUPTの設定は観測機材の差分である．GUIでは汎用GEO衛星の定点観測に「KUPT機材を追加適用」を重ねる．CLIでは次の順に指定する．
+
+```bash
+python mrender.py groundobs --config presets/groundobs_geo_point.yaml presets/groundobs_kupt.yaml
+```
+
+`observation.csv` の `time_s` と `jd_utc` は露光開始時刻を表す．観測幾何・測光の評価時刻は `sample_time_s` と `sample_jd_utc` に記録する．恒星時追尾では露光中心，物体追尾では露光開始を用いる．`light_curve.csv` の `flux_total` は各画素の投影立体角で重み付けした相対受光量，`flux_mean` はその画素平均である．旧版の輝度総和とは数値が異なる．`earth_occluded` は地球による視線遮蔽，`illumination_nu` は日照率を示す．受光量が0のとき等級欄は空欄になる．
+
 ### アプリとして起動（macOS、ダブルクリック）
 
 ```bash
@@ -113,12 +142,11 @@ GUI サーバーをバックグラウンド起動して Chrome/Edge/Brave の ap
 
 - ログ: `runs/_gui_configs/gui_server.log`
 - サーバー停止: `lsof -ti:8600 | xargs kill`
-- アイコン再生成: `venv/bin/python packaging/make_icon.py`（衛星モデルをレンダして生成）
+- アプリのアイコンは `packaging/mRender.png`（1024 px），GUIとブラウザタブのアイコンは `gui/mRender.png`（128 px）である．アプリの画像は `MRENDER_ICON_SRC` で変更できる．
 
 GUI でできること:
 
-- **シナリオ → ターゲット → プリセット → 調整**: 上部の「絶対軌道・相対軌道・
-  地上観測」を選び、ターゲットに対応するプリセットを選択すると自動で読み込む。
+- **シナリオ → ターゲット → プリセット → 調整**: 上部の「絶対軌道・相対軌道・単機回転・地上観測」を選び、ターゲットに対応するプリセットを選択すると自動で読み込む。
   タブを往復しても、そのページで編集中の値・開いていた設定欄を復元する。
   相対軌道ではchief・deputyを個別に選択し、chiefをHill原点 [0,0,0] kmに固定する。
   `relative_frame: hill`（既定）では相対位置はHill/RTN成分で、chiefの姿勢とは独立。
@@ -130,7 +158,7 @@ GUI でできること:
   「モデル確認」はブラウザ内でOBJ/PLY/GLB/glTFを直接表示する専用モード（Three.jsを同梱、CDN接続不要）。
   Mitsubaやリモートワーカーを使わず、モデル読込後のマウス操作・表示切替はブラウザ内だけで完結する。
   モデルを選ぶと全体が収まるように表示し、ドラッグで視点回転、ホイールで拡大縮小する。
-  座標軸はモデル中心に置き、元モデルの軸方向を保つ。
+  座標軸の原点と向きはモデルファイルの定義に従う．
   面表示・面＋ワイヤーフレーム・ワイヤーフレームのみを切り替えられる。
   材質はリアルタイム表示用の近似で、物理レンダリングとは異なる。
   「モデルの材質を使用」をONにすると、Hubble など登録済みモデルは対応プリセットの
@@ -148,13 +176,13 @@ GUI でできること:
   `runs/_gui_configs/` に YAML を書き出してサブプロセス実行。進捗・最新フレーム・
   過去ラン一覧・動画リンクも GUI 上に表示）
 - **YAML 表示 / プリセット保存**: フォーム内容をそのまま `presets/*.yaml` に保存
-- **ライブプレビュー**（右カラムの「ライブプレビュー OFF」で停止可）: Blender の
+- **ライブプレビュー**（右カラムの「ライブを停止」で停止可）: Blender の
   レンダープレビュー風ビューポート。フォーム変更で即再レンダ（~0.3 s）、
   アイドル時にフル解像度へ自動リファイン。
   - 左ドラッグ=オービット / ホイール=ドリー / Shift+ドラッグ=パン
     （結果は camera_origin/target 欄へ書き戻し）
   - タイムラインスライダーで tumble/csv の姿勢スクラブ、太陽方位/仰角スライダー
-  - リファイン画像は本番出力とピクセル一致（render 系はビット一致）
+  - プレビューのサンプル数は「表示品質」で指定する．本番と比較する場合は同じ解像度・サンプル数を使う．
   - 操作中は簡易描画（~0.1-0.2 s）に自動で切り替わり、手を離すと通常品質へ
 - **実行マシン切替**（右上、AI ボタン横の「実行マシン」）: ジョブ・ライブプレビューを
   local / リモート GPU（例: DGX Spark）で実行。リモート定義は
@@ -202,7 +230,7 @@ source venv/bin/activate
 python mrender.py render --config presets/iss.yaml
 
 # 観測者から見たライトカーブだけを高速計算
-python mrender.py lightcurve --config presets/iss.yaml
+python mrender.py lightcurve --config presets/lightcurve_pass.yaml
 
 # マテリアル・ライティング調整用に 1 枚だけ
 python mrender.py preview --config presets/iss.yaml
@@ -220,7 +248,7 @@ python mrender.py rotation --frames 30 --wx 0.3 --wy 0.1 --wz 1.5
 # 2 機の相対配置（軌道なし、相対位置 + 相対姿勢）
 python mrender.py relative --config presets/relative_static.yaml
 python mrender.py relative --mode tumble --rel-position 1.5 0 0 --wz 1.0
-python mrender.py relative --mode csv --rel-csv input/rel_state_sample.csv
+python mrender.py relative --mode csv --rel-csv input/rel_state_hcw.csv
 
 # 軌道上の 2 機（CSV 駆動）— deputy 視点で chief を注視
 python mrender.py onboard --config presets/relative_view.yaml
@@ -261,10 +289,14 @@ python mrender.py groundobs --config presets/groundobs_hubble.yaml
 （`pv_panels:` / `--pv-panel-size` を指定すると `pv_irradiance.csv` を出力。
 例: `presets/pv_hubble_orbit.yaml`、解析参照 `tools/pv_earthshine_reference.py`。
 groundobs は `--earthshine` で観測像にも地球の照り返しを乗せられる。
+センサノイズ ON のとき ADU は整数量子化 + ADC 飽和（`--adc-bits` / `--saturation-adu`）まで模擬し、
+実機のゲイン設定値は `--camera-table presets/cameras/<camera>.json --camera-gain <値>` で
+e⁻/ADU・読み出しノイズ・フルウェルに展開できる。`--gain-sweep table --exposure-sweep 0.1,0.5,2`
+で全組の peak ADU・飽和・SNR を評価し `gain_sweep.csv` と推奨ゲイン/露光を出す。
 地球は一様アルベド球のほか、`--earth-albedo-gibs` で MODIS 雲分率・雲光学的厚さ
 （NASA GIBS）と地表アルベドから作る 2 層アルベドマップ（`earth_albedo_map.py`）
 を貼れる。詳細は CLAUDE.md の PV 計測節）。
-サンプル CSV: `input/rel_state_sample.csv`。
+サンプル CSV: `input/rel_state_hcw.csv`。
 
 `relative` はフォトリアル環境オプション（地球背景・太陽黒体色・星空 envmap・
 機載カメラ視点）を持ち、OOS 近接撮像に向きます（例: `presets/oos_hubble.yaml`）。地球背景は既定で**可視域だけを
@@ -475,7 +507,7 @@ runs/20260425_153000_render_iss/
 
 ### 地球モデル
 
-- 半径: 6371 km（実際の地球半径）
+- 地球赤道半径6378.137 km（WGS84）
 - マテリアル: Diffuse（拡散反射）
 - テクスチャ: オプションで画像マッピング可能
 - 追加レイヤー（オプション）:

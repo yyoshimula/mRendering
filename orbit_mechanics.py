@@ -58,6 +58,13 @@ class OrbitalElements:
     arg_periapsis: float        # 近地点引数 ω [rad]
     mean_anomaly_0: float       # 初期平均近点角 M₀ [rad]
 
+    def __post_init__(self):
+        if not np.isfinite([self.semi_major_axis, self.eccentricity, self.inclination,
+                            self.raan, self.arg_periapsis, self.mean_anomaly_0]).all():
+            raise ValueError('Orbital elements must be finite')
+        if self.semi_major_axis <= 0 or not 0 <= self.eccentricity < 1:
+            raise ValueError('Elliptical orbits require a > 0 km and 0 <= e < 1')
+
     @property
     def orbital_period(self) -> float:
         """軌道周期 T [s]  (ケプラー第3法則: T = 2π√(a³/μ))"""
@@ -257,20 +264,39 @@ class CsvEphemeris:
     def __init__(self, csv_path: str) -> None:
         import csv as _csv
 
-        with open(csv_path, newline='') as fh:
+        with open(csv_path, newline='', encoding='utf-8-sig') as fh:
             # コメント行（先頭 #）と空行をスキップしてから CSV を読む。
             cleaned = [
                 line for line in fh
                 if line.strip() and not line.lstrip().startswith('#')
             ]
             reader = _csv.reader(cleaned)
-            header = [h.strip() for h in next(reader)]
-            rows = [[float(v) for v in row] for row in reader if row]
+            header = [h.strip() for h in next(reader, [])]
+            missing = [k for k in self._REQUIRED_COLS if k not in header]
+            if missing:
+                raise ValueError(f'{csv_path}: missing columns {", ".join(missing)}')
+            has_quat = any(k in header for k in self._ATTITUDE_COLS)
+            keys = self._REQUIRED_COLS + (self._ATTITUDE_COLS if has_quat else [])
+            if any(header.count(k) != 1 for k in keys):
+                raise ValueError(f'{csv_path}: expected one column each for {", ".join(keys)}')
+            indices = [header.index(k) for k in keys]
+            rows = []
+            for row in reader:
+                try:
+                    rows.append([float(row[i]) for i in indices])
+                except (IndexError, ValueError):
+                    raise ValueError(f'{csv_path}: invalid orbital data at record {reader.line_num}') from None
 
-        col_idx = {name: header.index(name) for name in self._REQUIRED_COLS}
-        data = np.array(rows)
+        col_idx = {name: i for i, name in enumerate(keys)}
+        data = np.asarray(rows)
+        if not rows or not np.isfinite(data).all():
+            raise ValueError(f'{csv_path}: finite orbital data required')
+        if np.any(data[:, 1] <= 0) or np.any((data[:, 2] < 0) | (data[:, 2] >= 1)):
+            raise ValueError(f'{csv_path}: expected a_km > 0 and 0 <= e < 1')
 
         self._times = data[:, col_idx['time_s']]
+        if np.any(np.diff(self._times) <= 0):
+            raise ValueError(f'{csv_path}: time_s must be strictly increasing')
         # 角度列 (raan, ome, f) は ±π で巻き戻るため、ロード時に np.unwrap して
         # 連続な位相にしておく。巻き戻り区間をそのまま np.interp すると
         # 「+π → -π」を線形に横断してしまい、軌道位置が数万 km ずれる
@@ -286,9 +312,13 @@ class CsvEphemeris:
             np.unwrap(data[:, col_idx['f_rad']]),
         ])
 
-        if all(c in header for c in self._ATTITUDE_COLS):
-            q_idx = [header.index(c) for c in self._ATTITUDE_COLS]
-            self._quat = data[:, q_idx]  # (N, 4) [q1,q2,q3,q4] scalar-last
+        if has_quat:
+            quats = data[:, -4:]
+            norms = np.linalg.norm(quats, axis=1, keepdims=True)
+            if np.any(norms < 1e-12) or not np.isfinite(norms).all():
+                raise ValueError(f'{csv_path}: invalid quaternion q1..q4')
+            # nlerpの前に正規化し，端点のノルムが補間の重みに影響するのを防ぐ．
+            self._quat = quats / norms
         else:
             self._quat = None
 

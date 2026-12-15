@@ -215,7 +215,10 @@ def load_flat_yaml_config(paths: List[Any]) -> Dict[str, Any]:
         if data is None:
             continue
         for key, value in data.items():
-            if isinstance(value, dict):
+            # config.resolved.yaml stores these parameter dictionaries at the root.
+            if isinstance(value, dict) and (key.endswith(('_parts', '_bsdf')) or key == 'pv_panels'):
+                merged[normalize_key(key)] = value
+            elif isinstance(value, dict):
                 for sub_key, sub_value in value.items():
                     merged[normalize_key(sub_key)] = sub_value
             else:
@@ -481,6 +484,9 @@ def resolve_object_specs(args: argparse.Namespace) -> List[ObjectSpec]:
             ephemeris=obj_ephemeris,
         ))
 
+    names = [spec.name for spec in specs]
+    if len(set(names)) != len(names):
+        raise ValueError(f'objects: duplicate names {names}')
     return specs
 
 
@@ -498,6 +504,14 @@ def build_render_config(args: argparse.Namespace, earth_day_texture: Optional[st
     args (argparse.Namespace) のフラットなキーを、用途別の dataclass へ詰め替える。
     Mitsuba シーン辞書を直接生成するのは scene_builder.create_scene() 側。
     """
+    for name in ('frames', 'width', 'height', 'samples', 'light_curve_samples'):
+        value = getattr(args, name)
+        if not isinstance(value, int) or value < 1:
+            raise ValueError(f'{name} must be a positive integer')
+    for name in ('duration_sec', 'fps', 'gamma'):
+        value = getattr(args, name)
+        if value is not None and (not np.isfinite(value) or value <= 0):
+            raise ValueError(f'{name} must be finite and positive')
     return RenderConfig(
         width=args.width,
         height=args.height,

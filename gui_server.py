@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -48,7 +49,10 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-from config_loader import _ARG_DEFAULTS, load_flat_yaml_config
+from config_loader import _ARG_DEFAULTS, load_flat_yaml_config, normalize_object_config
+from render_config import DEFAULT_ORBIT_SETTINGS
+from orbit_mechanics import CsvEphemeris
+from sensor_camera import CameraGainTable
 from verb_parsers import (
     build_groundobs_parser,
     build_relative_parser,
@@ -95,7 +99,9 @@ COMMON_SECTIONS: List[Dict[str, Any]] = [
         F('width', '幅 [px]', 'int'),
         F('height', '高さ [px]', 'int'),
         F('duration_sec', 'シミュレーション時間 [s]', 'float', optional=True,
-          help='未指定時は orbit_speed 由来の時間軸'),
+          help='空欄では軌道1周分またはCSVの全時間をフレーム数で分割'),
+        F('fps', '時間刻み fps', 'float', optional=True,
+          help='時間を指定した場合のみ有効．空欄で時間÷フレーム数，指定時は1/fpsを優先'),
         F('start_time', '開始時刻 [s]', 'float'),
         F('epoch_utc', 'エポック UTC (ISO 8601)', 'str', optional=True,
           help='t=0 の実時刻。指定すると太陽=VSOP87・自転角=GMST（平均分点 of date）。空欄=簡易モデル（t=0 で太陽=+x・グリニッジ=+x）'),
@@ -105,7 +111,7 @@ COMMON_SECTIONS: List[Dict[str, Any]] = [
           help='mp4 の再生速度のみ（物理・時間軸には無関係）'),
     ]},
     {'title': '主物体（軌道・モデル）', 'fields': [
-        F('primary_name', '名前', 'str'),
+        F('primary_name', '名前', 'str', optional=True),
         F('satellite_model', '3Dモデル', 'file', kind='model', optional=True,
           help='未指定ならプロシージャル衛星'),
         F('satellite_model_material', '材質プリセット', 'select', options=MATERIAL_NAMES),
@@ -203,7 +209,8 @@ def pv_section(hosts: List[str], extra_fields: List[Dict[str, Any]]) -> Dict[str
           placeholder=f'- name: array\n  host: {host_txt}\n  center: [0, 4, 0]\n'
                       '  normal: [0, 1, 0]\n  size: [2.5, 6]\n  efficiency: 0.3'),
         F('pv_efficiency', '発電効率 η', 'float', step=0.01),
-        F('pv_sun_irradiance_wm2', '太陽定数 [W/m²]', 'float'),
+        F('pv_sun_irradiance_wm2', '発電量計算の太陽定数 [W/m²]', 'float', optional=True,
+          help='空欄では地上観測の太陽定数を使用' if host_txt == 'target' else ''),
         F('pv_samples', '間接光パス数/フレーム', 'int'),
         F('pv_direct_samples', '直達 遮蔽サンプル点数', 'int'),
         F('earth_albedo_gibs', '地球アルベドマップを実データで自動生成', 'bool',
@@ -265,7 +272,7 @@ RELATIVE_SECTIONS: List[Dict[str, Any]] = [
                'csv=軌道 CSV の q1..q4。太陽方向・地心方向・高度・地球回転は'
                '軌道から自動計算（宇宙環境の該当欄は無視）'),
     ]},
-    {'title': 'タンブル動力学（mode=tumble）', 'fields': [
+    {'title': 'タンブリング時の回転運動', 'fields': [
         F('Ix', 'Ix [kg·m²]', 'float'),
         F('Iy', 'Iy [kg·m²]', 'float'),
         F('Iz', 'Iz [kg·m²]', 'float'),
@@ -366,8 +373,9 @@ ROTATION_SECTIONS: List[Dict[str, Any]] = [
 
 GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
     {'title': '時間軸（UTC エポック）', 'fields': [
-        F('epoch_utc', 'エポック UTC (ISO 8601)', 'str',
-          help='t=0 の UTC 時刻。GMST・太陽位置の基準'),
+        F('epoch_utc', 'エポック UTC (ISO 8601)', 'str', optional=True,
+          placeholder='2026-01-01T00:00:00Z',
+          help='空欄ではTLEの元期を使用．TLEがなければ2026-01-01 00:00 UTC'),
         F('frames', 'フレーム数', 'int'),
         F('fps', '時間刻み fps', 'float',
           help='dt = 1/fps。時間 [s] 欄を指定中は無視される（dt = duration/frames）'),
@@ -382,7 +390,7 @@ GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
         F('min_elevation_deg', '最低仰角 [deg]', 'float'),
     ]},
     {'title': '軌道', 'fields': [
-        F('tle', 'TLE ファイル', 'str', optional=True,
+        F('tle', 'TLE ファイル', 'file', kind='tle', optional=True,
           help='SGP4 伝播（TEME≈ECI 近似）。CSV・ケプラー要素より優先。'
                'epoch 未指定時は TLE エポックを t=0 に採用'),
         F('tle_name', 'TLE 衛星名（部分一致）', 'str', optional=True),
@@ -395,7 +403,7 @@ GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
         F('raan_deg', 'RAAN Ω [deg]', 'float'),
         F('arg_periapsis_deg', '近地点引数 ω [deg]', 'float'),
         F('mean_anomaly_deg', '平均近点角 M₀ [deg]', 'float'),
-        F('start_overhead', 't=0 で天頂パスに整列', 'bool',
+        F('start_overhead', '開始時に天頂へ近づける', 'bool',
           help='Ω と M₀ を自動調整（デモ・可視パス作成用）'),
     ]},
     {'title': '姿勢', 'fields': [
@@ -422,7 +430,7 @@ GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
         F('tracking_mode', '追尾モード', 'select', options=['target', 'sidereal'],
           help='target=物体追尾（恒星が流れる）/ sidereal=恒星時追尾（物体がストリーク）'),
         F('show_stars', '恒星背景を描画', 'bool'),
-        F('star_catalog', '恒星カタログ (npz)', 'str'),
+        F('star_catalog', '恒星カタログ (npz)', 'file', kind='catalog'),
         F('star_mag_limit', '恒星の限界等級', 'float', step=0.5),
         F('refraction', '大気屈折を適用', 'bool'),
     ]},
@@ -431,6 +439,7 @@ GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
         F('sensor_px', 'センサ一辺 [px]', 'int'),
         F('supersample', '内部スーパーサンプル', 'int'),
         F('seeing_arcsec', 'シーイング FWHM ["]', 'float', step=0.1),
+        F('turbulence', '大気揺らぎを位相スクリーンで計算', 'bool'),
         F('extinction_k', '減光係数 k [mag/airmass]', 'float', step=0.01),
         F('samples', 'サンプル数 (spp)', 'int'),
         F('max_depth', '最大バウンス数', 'int'),
@@ -448,6 +457,26 @@ GROUNDOBS_SECTIONS: List[Dict[str, Any]] = [
         F('full_well_e', 'フルウェル [e⁻]', 'float'),
         F('sky_mag_arcsec2', '夜空輝度 [mag/arcsec²]', 'float', step=0.1),
         F('noise_seed', 'ノイズシード', 'int'),
+        F('adc_bits', 'ADC ビット深度', 'int'),
+        F('adc_quantize', 'ADUを量子化', 'bool'),
+        F('quant_step_adu', '量子化の刻み幅 [ADU]', 'int'),
+        F('saturation_adu', 'ADC 飽和 [ADU]', 'float', optional=True,
+          help='未指定時 2^bits−1。QHY294 bin1 は実測 62000'),
+    ]},
+    {'title': 'カメラゲイン表・掃引', 'fields': [
+        F('camera_table', 'ゲイン表 JSON', 'file', kind='camera', optional=True,
+          help='presets/cameras/*.json。設定値 → e⁻/ADU・読み出しノイズ・フルウェル'),
+        F('camera_gain', 'ゲイン設定値', 'float', optional=True,
+          help='表の単位。gain/読み出しノイズ/フルウェル/飽和を表から上書き'),
+        F('gain_sweep', 'ゲイン掃引', 'str', optional=True,
+          help='カンマ区切りの設定値 or table。要 CCD ノイズ ON。gain_sweep.csv と推奨を出す'),
+        F('exposure_sweep', '露光掃引 [s]', 'str', optional=True,
+          placeholder='0.1, 0.5, 2',
+          help='秒単位でカンマ区切り．恒星時追尾と大気揺らぎでは露光ごとに再描画'),
+        F('plan_brightest_mag', '想定最大光度 [mag]', 'float', step=0.1, optional=True,
+          help='計画用マージン。各フレームをこの明るさまで持ち上げて飽和・余裕を評価（SNR は据え置き）'),
+        F('plan_headroom', '推奨の最低余裕', 'float', step=0.5,
+          help='フルウェル ÷ ピーク電子数の下限。計画では 2 程度（1 = 非飽和なら可）'),
     ]},
     pv_section(['target'], [
         F('earth_uniform_albedo', '地球アルベド（一様ランバート球）', 'float', step=0.01,
@@ -508,7 +537,7 @@ def _warn_schema_gaps() -> None:
 
 def build_verb_schema() -> Dict[str, Any]:
     """verb → {label, sections, defaults} の GUI スキーマを構築する。"""
-    common_defaults = dict(_ARG_DEFAULTS)
+    common_defaults = {**DEFAULT_ORBIT_SETTINGS, **_ARG_DEFAULTS}
     lightcurve_sections = COMMON_SECTIONS[:1] + [LIGHTCURVE_EXTRA] + COMMON_SECTIONS[1:]
     return {
         'render': {
@@ -562,6 +591,40 @@ def build_verb_schema() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # ファイル一覧・プリセット読み込み
 # ---------------------------------------------------------------------------
+def input_catalog() -> Dict[str, Any]:
+    """設定候補のファイル名と列の種類を返す．不正な表は他の候補と切り離す．"""
+    csv_columns = {}
+    for path in sorted((ROOT / 'input').glob('*.csv')):
+        try:
+            with path.open(encoding='utf-8-sig', newline='') as fh:
+                lines = (line for line in fh if line.strip() and not line.lstrip().startswith('#'))
+                header = [k.strip() for k in next(csv.reader(lines), [])]
+            csv_columns[str(path.relative_to(ROOT))] = header
+        except (OSError, UnicodeError, csv.Error):
+            continue
+    cameras = {}
+    for path in sorted((ROOT / 'presets/cameras').glob('*.json')):
+        try:
+            table = CameraGainTable.load(path)
+        except (OSError, ValueError, TypeError):
+            continue
+        cameras[str(path.relative_to(ROOT))] = {
+            'name': table.name, 'unit': table.gain_unit,
+            'points': [{'gain': d['gain'], 'mode': d['mode'], 'e_per_adu': d['e_per_adu'],
+                        'read_noise_e': d['read_noise_e'],
+                        'full_well_e': table.resolve(d['gain']).full_well_e}
+                       for d in table.points],
+        }
+    return {
+        'camera': list(cameras), 'camera_info': cameras,
+        'csv_columns': csv_columns,
+        'orbit_columns': CsvEphemeris._REQUIRED_COLS,
+        'relative_columns': ['time_s', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw'],
+        'tle': sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'input').glob('*.tle')),
+        'catalog': sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'assets').glob('*.npz')),
+    }
+
+
 def list_files() -> Dict[str, Any]:
     """ドロップダウン用のファイル候補一覧を返す（プロジェクト相対パス）。"""
     def rel(paths):
@@ -589,6 +652,7 @@ def list_files() -> Dict[str, Any]:
     envmaps = [p for d in ('assets',) for p in (ROOT / d).glob('*.exr')]
     presets = preset_paths()
     return {
+        **input_catalog(),
         'model': rel(models), 'model_labels': model_labels, 'texture': rel(textures), 'csv': rel(csvs),
         'envmap': rel(envmaps), 'preset': rel(presets),
     }
@@ -719,6 +783,35 @@ def compose_config(fields: Dict[str, Any], yaml_blocks: Dict[str, str]) -> Dict[
     return doc
 
 
+def missing_input(verb: str, config: Dict[str, Any]):
+    """ローカル計算が参照する入力パスを実行前に確認する．"""
+    if verb == 'relative':
+        keys = ['chief_model', 'deputy_model']
+        if config.get('mode') == 'csv':
+            keys.append('rel_csv')
+        if config.get('mode') == 'absolute':
+            keys.extend(['chief_orbit_csv', 'deputy_orbit_csv'])
+    elif verb == 'groundobs':
+        keys = ['model_path', 'camera_table', 'tle' if config.get('tle') else 'orbit_csv']
+        if config.get('show_stars'):
+            keys.append('star_catalog')
+    elif verb == 'rotation':
+        keys = ['model_path']
+    else:
+        keys = ['satellite_model', 'csv_path']
+        for item in config.get('objects') or []:
+            if not isinstance(item, dict):
+                raise ValueError('objects must contain mappings')
+            obj = normalize_object_config(item)
+            for k in ('path', 'model_path', 'csv_path'):
+                if obj.get(k) and not (ROOT / str(obj[k])).is_file():
+                    return 'objects', str(obj[k])
+    for key in keys:
+        if config.get(key) and not (ROOT / str(config[key])).is_file():
+            return key, str(config[key])
+    return None
+
+
 # ---------------------------------------------------------------------------
 # ジョブ管理
 # ---------------------------------------------------------------------------
@@ -788,14 +881,20 @@ def start_job(verb: str, name: str, config: Dict[str, Any],
     remote = resolve_machine(machine)
     ts = time.strftime('%Y%m%d_%H%M%S')
     slug = _SLUG_RE.sub('_', (name or verb)).strip('_') or verb
+    # 同じ秒にプレビューと本番を開始しても，設定と画像の出力先を共有しない．
     run_name = f'{ts}_{verb}_{slug}'
     run_dir = RUNS_DIR / run_name
+    try:
+        run_dir.mkdir(parents=True)
+    except FileExistsError:
+        run_name += '_' + secrets.token_hex(4)
+        run_dir = RUNS_DIR / run_name
+        run_dir.mkdir(parents=True)
     config = dict(config)
     # リモートではリポジトリルート相対で書かせる（絶対パスは Mac 側のもの）
     config['output_dir'] = f'runs/{run_name}' if remote else str(run_dir)
 
     GUI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    run_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = GUI_CONFIG_DIR / f'{run_name}.yaml'
     with cfg_path.open('w') as fh:
         yaml.safe_dump(config, fh, sort_keys=True, allow_unicode=True)
@@ -860,9 +959,16 @@ def _mirror_remote_run(job_id: str) -> None:
     src = f"{remote['ssh']}:{remote['dir']}/runs/{job['run_name']}/"
     dst = job['run_dir'] + '/'
 
-    def sync_once() -> None:
-        subprocess.run(['rsync', '-az', '--timeout=20', src, dst],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def sync_once() -> Optional[str]:
+        try:
+            result = subprocess.run(['rsync', '-az', '--timeout=20', src, dst],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    text=True, errors='replace')
+        except OSError as exc:
+            return str(exc)
+        if result.returncode:
+            return f'rsync (exit {result.returncode}): {result.stderr.strip()[-600:]}'
+        return None
 
     while proc.poll() is None:
         sync_once()
@@ -870,7 +976,13 @@ def _mirror_remote_run(job_id: str) -> None:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             pass
-    sync_once()
+    # 転送中の一時的な失敗は最終同期で回復できる．最終同期の失敗は完了と区別する．
+    sync_error = sync_once()
+    if sync_error and not job.get('cancelled'):
+        sync_error = sync_once()
+    if not sync_error and proc.returncode == 0 and not (Path(dst) / 'manifest.json').is_file():
+        sync_error = 'manifest.json missing after rsync'
+    job['sync_error'] = sync_error
     job['synced'] = True
 
 
@@ -907,6 +1019,8 @@ def job_status(job_id: str) -> Optional[Dict[str, Any]]:
     elif not job.get('synced', True):
         # リモートジョブ: プロセスは終わったが最終 rsync がまだ
         status = 'syncing'
+    elif code == 0 and job.get('sync_error'):
+        status = 'error (sync)'
     elif code == 0:
         status = 'done'
     else:
@@ -926,7 +1040,13 @@ def job_status(job_id: str) -> Optional[Dict[str, Any]]:
     except OSError:
         pass
 
-    video = run_dir / str('output.mp4')
+    if status == 'done' and 'summary' not in job:
+        try:
+            manifest = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8'))
+            job['variant'] = manifest.get('variant')
+            job['summary'] = manifest.get('observation_summary')
+        except (OSError, ValueError):
+            pass
     outputs = []
     for p in sorted(run_dir.glob('*.mp4')) + sorted(run_dir.glob('*.csv')):
         outputs.append(str(p.relative_to(ROOT)))
@@ -935,7 +1055,8 @@ def job_status(job_id: str) -> Optional[Dict[str, Any]]:
         'status': status, 'progress': progress,
         'frames_done': len(pngs), 'total_frames': total,
         'run_dir': str(run_dir.relative_to(ROOT)),
-        'latest_frame': latest, 'outputs': outputs,
+        'latest_frame': latest, 'outputs': outputs, 'summary': job.get('summary'),
+        'variant': job.get('variant'), 'sync_error': job.get('sync_error'),
         'log_tail': log_tail, 'started_at': job['started_at'],
         'cmd': job['cmd'], 'machine': job.get('machine', 'local'),
     }
@@ -985,11 +1106,13 @@ def list_runs(limit: int = 40) -> List[Dict[str, Any]]:
         entries.append({
             'name': d.name,
             'verb': manifest.get('verb'),
+            'host': manifest.get('host'), 'variant': manifest.get('variant'),
             'status': manifest.get('status'),
             'duration_s': manifest.get('duration_s'),
             'frame_count': len(frames),
             'thumb': str(frames[-1].relative_to(ROOT)) if frames else None,
             'video': str(videos[0].relative_to(ROOT)) if videos else None,
+            'csv': [str(p.relative_to(ROOT)) for p in sorted(d.glob('*.csv'))],
             'path': str(d.relative_to(ROOT)),
         })
         if len(entries) >= limit:
@@ -1081,6 +1204,7 @@ def ensure_live_worker() -> None:
         log_fh.write(f'\n=== live_worker start {time.strftime("%Y-%m-%d %H:%M:%S")} '
                      f'port={LIVE["port"]} machine={machine} ===\n')
         log_fh.flush()
+        log_start = log_fh.tell()
         if remote is None:
             cmd = [sys.executable, str(ROOT / 'live_worker.py'), '--port', str(LIVE['port']),
                    '--host', str(LIVE['host']), '--instance-token', token]
@@ -1091,7 +1215,8 @@ def ensure_live_worker() -> None:
             rcmd = (f"cd {shlex.quote(remote['dir'])} && MRENDER_VARIANT={shlex.quote(remote['variant'])} "
                     f"exec venv/bin/python live_worker.py --port {rport} --host 127.0.0.1 "
                     f"--instance-token {token}")
-            cmd = ['ssh', '-tt', '-o', 'ExitOnForwardFailure=yes',
+            cmd = ['ssh', '-tt', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12',
+                   '-o', 'ExitOnForwardFailure=yes',
                    '-L', f'{LIVE["host"]}:{port}:127.0.0.1:{rport}', remote['ssh'], rcmd]
             stdin = subprocess.DEVNULL
         proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=log_fh,
@@ -1103,6 +1228,13 @@ def ensure_live_worker() -> None:
         try:
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
+                    if remote is not None:
+                        # 古いワーカーは引数解析で終了する．トークンを含むログ本体は返さない．
+                        with open(log_fh.name, 'rb') as log:
+                            log.seek(log_start)
+                            recent = log.read(65536)
+                        if b'unrecognized arguments: --instance-token' in recent:
+                            raise RuntimeError('リモート側のlive_worker.pyが旧版です．Macで実行コードを同期して再試行してください．')
                     raise RuntimeError(f'live_worker が起動直後に終了しました (exit {proc.returncode})。'
                                        'ログ: runs/_gui_configs/live_worker.log')
                 try:
@@ -1455,7 +1587,7 @@ class GuiHandler(BaseHTTPRequestHandler):
 
     # --- ヘルパ ---
     def _send_json(self, obj: Any, status: int = 200) -> None:
-        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        body = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -1591,7 +1723,7 @@ class GuiHandler(BaseHTTPRequestHandler):
 
     def _proxy_live_frame(self, query: str) -> None:
         """ワーカーの /frame をバイナリ + X-Live-* ヘッダごと透過する。"""
-        if not live_worker_alive():
+        if not live_worker_alive() or not LIVE.get('ready'):
             self._send_error_json('live worker not running', 503)
             return
         path = '/frame' + (f'?{query}' if query else '')
@@ -1615,7 +1747,7 @@ class GuiHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _proxy_live_status(self) -> None:
-        if not live_worker_alive():
+        if not live_worker_alive() or not LIVE.get('ready'):
             self._send_json({'running': False,
                              'error': 'live worker not running'})
             return
@@ -1630,7 +1762,7 @@ class GuiHandler(BaseHTTPRequestHandler):
             self._send_error_json('live worker が不正な応答を返しました', 502)
             return
         if isinstance(obj, dict):
-            obj = {'running': True, **obj}
+            obj = {'running': True, 'machine': LIVE['machine'], **obj}
         self._send_json(obj, status=status)
 
     # --- POST ---
@@ -1655,6 +1787,7 @@ class GuiHandler(BaseHTTPRequestHandler):
             verb = payload.get('verb', 'render')
             self._send_json({
                 'yaml': text,
+                'config': config,
                 'cli': f'python mrender.py {verb} --config <保存した.yaml>',
             })
         elif route == '/api/render':
@@ -1666,6 +1799,13 @@ class GuiHandler(BaseHTTPRequestHandler):
             try:
                 config = compose_config(payload.get('fields') or {},
                                         payload.get('yaml_blocks') or {})
+                if payload.get('machine') in (None, '', 'local'):
+                    missing = missing_input(verb, config)
+                    if missing:
+                        key, path = missing
+                        self._send_json({'error': 'ファイルが見つかりません', 'key': key,
+                                         'path': path}, status=400)
+                        return
             except ValueError as exc:
                 self._send_error_json(str(exc))
                 return
@@ -1961,6 +2101,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         server = _ReuseAddrServer((args.host, args.port), GuiHandler)
     except OSError as exc:
+        if isinstance(exc, PermissionError):
+            print(f'✗ {args.host}:{args.port} で待受を開始する権限がありません（{exc}）',
+                  file=sys.stderr)
+            raise SystemExit(1)
         # ポート衝突（Errno 48/98 = Address already in use）は、
         # トレースバックではなく対処法を添えて終了する。
         print(
